@@ -37,3 +37,25 @@ jobs:
         run: npm test
       - name: Scan source for credentials and private runtime data
         run: npm run audit
+
+  container:
+    name: Container build and offline persistence
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build pinned runtime image
+        run: docker build --tag private-relay:ci .
+      - name: Check private state on a read-only container root
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/relay-state"
+          runtime=(--rm --network none --read-only --tmpfs /tmp
+            --user "$(id -u):$(id -g)"
+            --volume "$RUNNER_TEMP/relay-state:/app/var")
+          docker run "${runtime[@]}" --entrypoint node private-relay:ci src/service.cjs status
+          docker run "${runtime[@]}" --env BOT_USERNAME=offline_test_bot --entrypoint flock private-relay:ci \
+            -n -E 75 -F /app/var/instance.lock node src/service.cjs invite >/dev/null
+          docker run "${runtime[@]}" --entrypoint node private-relay:ci src/service.cjs status \
+            | python3 -c 'import json,sys; s=json.load(sys.stdin); assert not s["running"] and not s["bound"] and s["inviteExpires"]'

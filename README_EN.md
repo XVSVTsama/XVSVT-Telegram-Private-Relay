@@ -119,7 +119,7 @@ npm test
 npm run audit
 ~~~
 
-All 22 tests use a mock Bot API and temporary SQLite databases. They never contact Telegram, send messages, or read deployment environment variables. The source audit scans the current working tree, exact Git index blobs, and blobs reachable from local Git refs. It detects common Bot/GitHub token patterns, private-key PEM headers, and private runtime paths. Git-ignored local `.env` files that are not forcibly staged are not read; a staged private path is rejected. Run the audit before the first public commit; later runs also inspect committed history. GitHub Actions runs syntax checks, all 22 offline tests, and the source audit on Node.js 22 and 24 with read-only repository permissions.
+The 22 tests cover routing with a mock Bot API and temporary SQLite databases, plus source auditing with temporary Git repositories. They never contact Telegram, send messages, or read deployment environment variables. The source audit scans the current working tree, exact Git index blobs, and blobs reachable from local Git refs. It detects common Bot/GitHub token patterns, private-key PEM headers, and private runtime paths. Git-ignored local `.env` files that are not forcibly staged are not read; a staged private path is rejected. Run the audit before the first public commit; later runs also inspect committed history. GitHub Actions runs syntax checks, all 22 offline tests, and the source audit on Node.js 22 and 24 with read-only repository permissions. It also builds the container and checks state and invite persistence with networking disabled, a read-only root filesystem, and a writable private volume.
 
 ## Operational boundaries
 

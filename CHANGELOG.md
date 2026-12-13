@@ -7,3 +7,4 @@
 - Add single-instance long polling, persistent SQLite routing, invite-only owner binding, blocking, and retention cleanup.
 - Add container deployment, private data exclusions, mock-based tests, CI, and a source-secret audit.
 - Reject unresolved admin quotes and stale visitor buttons; align container persistence and scan staged/index PKCS#8 and PGP private keys.
+- Build the pinned container in CI and verify private state persistence with networking disabled and a read-only root filesystem.
