@@ -1,0 +1,33 @@
+# Local secrets
+.env
+.env.*
+!.env.example
+
+# Private runtime state
+/var/
+/src/var/
+/data/
+/logs/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.log
+*.pid
+status.json
+*.next
+
+# Dependencies and generated output
+node_modules/
+dist/
+coverage/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+*~
+.history

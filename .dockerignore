@@ -1,0 +1,7 @@
+# Allow only public runtime source, metadata, and license into the build context.
+**
+!package.json
+!package-lock.json
+!LICENSE
+!src/
+!src/*.cjs

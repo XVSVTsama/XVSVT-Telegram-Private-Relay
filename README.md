@@ -1,0 +1,156 @@
+<p align="center">
+  <strong>轻量 · 自托管 · 可审计 · AGPL-3.0-only</strong>
+</p>
+
+<h1 align="center">XVSVT Telegram Private Relay</h1>
+
+<p align="center">
+  用 Telegram 私聊接待访客，再用回复键盘切换沟通对象。
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/XVSVTsama/XVSVT-Telegram-Private-Relay?style=flat-square&label=License" alt="License"></a>
+  <a href="https://github.com/XVSVTsama/XVSVT-Telegram-Private-Relay/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/XVSVTsama/XVSVT-Telegram-Private-Relay/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
+  <a href="https://github.com/XVSVTsama"><img src="https://img.shields.io/badge/XVSVTsama-Homepage-informational?style=flat-square" alt="Homepage"></a>
+  <a href="README_EN.md">English</a>
+</p>
+
+**这是一个运行在你自己的 Linux 设备上的双向私聊机器人。** 访客私聊 Bot，管理员在一对一管理聊天里查看消息。你可以引用消息回复，也可以在回复键盘中选择访客，再直接发送文字或媒体。
+
+项目使用 Node.js 内置模块，运行时没有 npm 依赖。状态只保存在本机 SQLite。GitHub Actions 使用模拟 Bot API 的测试，不连接 Telegram。
+
+## 能做什么
+
+- 收发文字、照片、视频、语音、贴纸和常见文件；支持 Telegram Bot API 允许复制的消息类型。
+- 访客消息直接显示在管理员聊天中，并附上显示名与 Telegram 用户 ID。
+- 访客下一次来信时更新回复键盘；最多列出 8 位近 30 天活跃且未屏蔽的访客。
+- 点击“沟通：姓名（ID）”后，可直接向该访客发送消息和媒体；每条消息都会引用该访客最近一条聊天消息。
+- 访客引用之前的消息时，Bot 会尽可能保留原生的双向引用关系。
+- 引用来信发送 /block 屏蔽该访客；引用来信发送 /unblock 解除屏蔽。
+- 第一个打开限时一次性绑定链接的账号成为唯一管理员。之后不能用新邀请链接转移管理员权限。
+- 长轮询有单实例锁、限流退避、持续状态检查和明确的身份校验。
+
+Telegram 官方 Bot API 的 [copyMessage](https://core.telegram.org/bots/api#copymessage) 支持回复键盘和原生回复参数。
+
+## 回复键盘
+
+1. 访客给 Bot 发消息后，你会在管理聊天里看到内容和回复键盘。
+2. 点“沟通：姓名（ID）”选择当前访客，然后直接发送消息。要切换到其他人时，点另一位访客的按钮。
+3. 回复键盘会保留当前选择。点“取消当前用户”后，不带引用的内容不会发出；引用访客来信仍可直接回复。
+4. “刷新用户列表”会按最近活动重新整理最多 8 位访客。
+
+管理员明确引用了某条消息时，只按该引用路由；引用过期或无法识别时会拒绝发送，请取消引用后重新选择访客，或引用有效来信。失效、已屏蔽或格式错误的访客选择按钮也只返回提示，不会作为聊天内容转发。
+
+回复键盘只出现在管理员的 Bot 私聊中，不会发给访客。管理员直接发送 /block 或 /unblock 可管理当前已选访客；也可以引用特定来信后发送这两个命令。
+
+## 文件布局
+
+~~~text
+.
+├── .github/workflows/ci.yml     Node.js 22 / 24 CI、测试及安全扫描
+├── docs/ARCHITECTURE.md         路由、存储、失败边界
+├── scripts/audit-source.cjs     凭据及运行数据扫描
+├── src/relay.cjs                SQLite 状态、管理命令和双向路由
+├── src/service.cjs              长轮询、启动检查和进程管理
+├── src/telegram.cjs              最小 Telegram Bot API 客户端
+├── test/relay.test.cjs           离线路由与边界测试
+├── test/audit.test.cjs           私钥历史扫描回归测试
+├── var/                          本地令牌、SQLite、运行状态（Git 忽略）
+├── .env.example                  空的环境变量模板
+├── Dockerfile / compose.yaml     固定基础镜像的可选容器部署
+├── LICENSE                       GNU AGPL v3.0 only 全文
+└── package.json                  npm 命令，无运行时依赖
+~~~
+
+## 本机运行
+
+### 要求
+
+- Linux 和 Node.js **22.13.0 或更高版本**（推荐使用仓库中的 .node-version，即 24.22.1）。
+- util-linux 的 flock；Ubuntu、Debian、常见 Linux 发行版都可通过系统软件包安装。
+- 一个在 [@BotFather](https://t.me/BotFather) 创建的 Telegram Bot。
+
+### 安装和配置
+
+~~~sh
+git clone https://github.com/XVSVTsama/XVSVT-Telegram-Private-Relay.git
+cd XVSVT-Telegram-Private-Relay
+cp .env.example .env
+chmod 600 .env
+~~~
+
+编辑 .env，填入你自己的值；不要把完整的 BotFather Token 发到聊天、issue、PR、截图或提交里。
+
+~~~dotenv
+BOT_TOKEN=<token issued by BotFather>
+BOT_USERNAME=你的Bot用户名，不带@
+~~~
+
+运行检查和测试，再启动：
+
+~~~sh
+npm ci --ignore-scripts --no-audit --no-fund
+npm run check
+npm test
+npm run audit
+npm start
+~~~
+
+生成管理绑定链接，并只在你自己的 Telegram 账号上打开：
+
+~~~sh
+npm run invite
+~~~
+
+该链接 60 分钟后过期，使用一次后作废。完成绑定后，其他用户才能开始与 Bot 通信。用 npm run status 查看状态，用 npm run stop 停止服务。
+
+### Docker Compose
+
+Dockerfile 使用固定 digest 的 Node.js 24.22.1 Bookworm slim 多架构镜像。启动时需要访问 Debian 软件源安装 util-linux；运行镜像不下载 npm 依赖。Compose 将 `RELAY_DATA_DIR` 设为 `/app/var`，与只读挂载中的持久化目录和实例锁路径一致。
+
+~~~sh
+cp .env.example .env
+chmod 600 .env
+install -d -m 700 var
+RELAY_UID="$(id -u)" RELAY_GID="$(id -g)" docker compose up -d --build
+docker compose exec relay node src/service.cjs status
+docker compose exec relay node src/service.cjs invite
+~~~
+
+容器以映射的本机 UID/GID 运行，数据持久化在 var/。停止容器使用 docker compose down，数据库和凭据目录仍留在本机。
+
+## 检查和审计
+
+~~~sh
+npm ci --ignore-scripts --no-audit --no-fund
+npm run check
+npm test
+npm run audit
+~~~
+
+22 项测试使用模拟 Telegram API 和临时 SQLite 数据，不发送消息、不调用 BotFather、不读取部署环境变量。源码扫描当前工作区、Git 暂存区和所有本地 refs 可达的历史 blob，检测常见 Bot/GitHub Token、私钥头和运行时私密路径；被 Git 忽略且未强制暂存的本机 `.env` 不会被读取；被强制暂存的私密路径会被拒绝。首次公开提交前要运行审计，之后的审计会覆盖已提交历史。
+
+CI 在 Node.js 22 和 24 上重跑同样的语法检查、22 项离线测试和源码扫描，并采用只读仓库权限。Node 包锁文件内没有第三方运行时包。
+
+## 隐私与存储
+
+Bot 需要把访客消息从访客聊天复制到你的 Telegram 管理聊天。SQLite **不保存消息正文或媒体**，只保存：
+
+- Telegram 用户 ID、姓名、用户名、最近活动时间，以及该访客聊天中用于引用的最近消息 ID；未屏蔽访客记录在最后活动 30 天后清除。
+- 管理员聊天和访客聊天间的消息 ID 对应关系，30 天后清除。
+- 被屏蔽用户的 Telegram ID；解除屏蔽时删除。
+- 管理员 ID、当前回复键盘选择、长轮询 offset、一次性邀请摘要和本机进程状态。
+
+Bot 管理员聊天和访客聊天内容仍由 Telegram 本身保留。SQLite 文件未加密，服务状态和错误码留在本机；请保护 .env、var/ 和备份，不要将它们放入公开同步目录。Bot API Token 是最高权限的凭据，能控制整个 Bot。
+
+如果 Token 已经被公开发到聊天或仓库，**立即在 BotFather 撤销它并换发新 Token**；仅从 Git 删除旧提交不能撤销凭据。
+
+## 消息和失败边界
+
+- 只接收 Bot 的私聊消息；群聊、频道及其它聊天不会被转发。
+- 不再连接的账号、被对方屏蔽的 Bot 和 Telegram 不支持复制的特殊服务消息无法送达。
+- 服务发现已有 Webhook 时会停止启动，不会自行删除或覆盖它。
+- Bot Token、用户名与 API 响应不进入日志；网络失败只提示双方核对，不会盲目重发一条结果不确定的消息。
+- SQLite 正常事务会一并保存更新 offset 和消息路由。操作系统在 Telegram 已接受发送、但本机尚未提交事务的瞬间掉电，Telegram API 与本机 SQLite 之间没有跨系统事务保证；重启后极少数情况下可能重放该条消息。
+
+详见 [架构及存储说明](docs/ARCHITECTURE.md)、[安全政策](SECURITY.md)、[贡献说明](CONTRIBUTING.md) 和 [变更记录](CHANGELOG.md)。

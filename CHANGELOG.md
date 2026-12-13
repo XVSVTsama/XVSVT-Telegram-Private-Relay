@@ -1,0 +1,9 @@
+# Changelog
+
+## 1.0.0 — 2026-12-13
+
+- Publish a self-hosted, dependency-free Telegram private-message relay.
+- Add Reply Keyboard guest switching and native reply routing.
+- Add single-instance long polling, persistent SQLite routing, invite-only owner binding, blocking, and retention cleanup.
+- Add container deployment, private data exclusions, mock-based tests, CI, and a source-secret audit.
+- Reject unresolved admin quotes and stale visitor buttons; align container persistence and scan staged/index PKCS#8 and PGP private keys.
