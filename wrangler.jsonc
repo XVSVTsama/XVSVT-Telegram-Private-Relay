@@ -1,0 +1,30 @@
+{
+  // Cloudflare Workers deployment. Secrets are set with `wrangler secret put`,
+  // never committed here: BOT_TOKEN and WEBHOOK_SECRET.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "xvsvt-telegram-private-relay",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-12-13",
+  "workers_dev": true,
+  "vars": {
+    // Replace both values before deploying.
+    "BOT_USERNAME": "your_private_relay_bot",
+    "OWNER_ID": "0"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "xvsvt-telegram-private-relay",
+      // Replace with the ID printed by `wrangler d1 create`.
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": {
+    // Daily retention cleanup (UTC).
+    "crons": ["17 3 * * *"]
+  },
+  "observability": {
+    "enabled": true
+  }
+}

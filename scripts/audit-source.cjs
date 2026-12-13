@@ -10,7 +10,8 @@ const credentialPatterns = [
 ];
 const errors = new Set();
 const scan = (name, data) => {
-  if (/(^|\/)\.env(?:$|\.)/.test(name) && name.split('/').at(-1) !== '.env.example' ||
+  if ((/(^|\/)\.(?:env|dev\.vars)(?:$|\.)/.test(name) && !name.endsWith('.example')) ||
+      /(^|\/)\.wrangler(?:\/|$)/.test(name) ||
       /(^|\/)(?:var|data|logs|node_modules|coverage)(?:\/|$)/.test(name) ||
       /\.(?:sqlite(?:-.+)?|db(?:-.+)?|log|pid)$/.test(name) ||
       /(^|\/)status\.json$/.test(name)) {

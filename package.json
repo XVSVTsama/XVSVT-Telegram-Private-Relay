@@ -1,7 +1,7 @@
 {
   "name": "xvsvt-telegram-private-relay",
   "version": "1.0.0",
-  "description": "Lightweight self-hosted Telegram private-message relay with Reply Keyboard user switching.",
+  "description": "Lightweight self-hosted Telegram private-message relay for Node.js or Cloudflare Workers.",
   "author": "XVSVTsama",
   "license": "AGPL-3.0-only",
   "private": false,
@@ -15,8 +15,12 @@
     "stop": "node --disable-warning=ExperimentalWarning --env-file=.env src/service.cjs stop",
     "invite": "node --disable-warning=ExperimentalWarning --env-file=.env src/service.cjs invite",
     "test": "node --disable-warning=ExperimentalWarning --test",
-    "check": "node --check src/relay.cjs && node --check src/telegram.cjs && node --check src/service.cjs && node --check test/relay.test.cjs && node --check test/audit.test.cjs",
-    "audit": "node scripts/audit-source.cjs"
+    "check": "node --check src/core.cjs && node --check src/storage-node.cjs && node --check src/storage-d1.cjs && node --check src/relay.cjs && node --check src/telegram.cjs && node --check src/service.cjs && node --check src/worker.mjs && node --check scripts/set-webhook.mjs && node --check test/relay.test.cjs && node --check test/worker.test.cjs && node --check test/audit.test.cjs",
+    "audit": "node scripts/audit-source.cjs",
+    "cf:dev": "npx --yes wrangler@4 dev",
+    "cf:deploy": "npx --yes wrangler@4 deploy",
+    "cf:d1:migrate": "npx --yes wrangler@4 d1 migrations apply DB --remote",
+    "cf:webhook": "node scripts/set-webhook.mjs"
   },
   "repository": {
     "type": "git",

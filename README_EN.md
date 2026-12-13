@@ -6,7 +6,7 @@
 
 <p align="center"><a href="README.md">简体中文</a> · <a href="LICENSE">License</a> · <a href=".github/workflows/ci.yml">CI</a></p>
 
-A dependency-free Node.js relay that runs on your Linux host. Visitors chat with your bot. Messages appear in the operator's private chat; the operator can reply to a visitor or select one from the Reply Keyboard and send a new message directly. SQLite stores routing metadata locally, never message bodies or media.
+A dependency-free relay that runs on your Linux host or on Cloudflare Workers. Visitors chat with your bot. Messages appear in the operator's private chat; the operator can reply to a visitor or select one from the Reply Keyboard and send a new message directly. SQLite or Cloudflare D1 stores routing metadata, never message bodies or media.
 
 ## Features
 
@@ -15,9 +15,9 @@ A dependency-free Node.js relay that runs on your Linux host. Visitors chat with
 - Select a visitor and send text or media directly. Each outbound message replies to that visitor's latest message.
 - Preserve native reply context where Telegram provides a matching message ID.
 - Block or unblock a visitor by replying to one of their messages with /block or /unblock.
-- Bind the first admin with a one-time invite that expires in 60 minutes. It cannot transfer a bound bot to a different admin.
-- Poll Telegram with one locked instance, bounded retry delays, and bot identity and webhook checks.
-- Run without third-party npm dependencies. Persist state in local SQLite.
+- On Node, bind the first admin with a one-time invite that expires in 60 minutes. On Workers, configure the admin ID directly; an unconfigured owner fails closed.
+- Poll Telegram with one locked Node instance, or receive a secret-checked webhook on Workers with processed-update deduplication.
+- Run without third-party npm dependencies. Persist state in local SQLite or Cloudflare D1.
 
 An explicit admin reply only uses its quoted message route. An expired or unknown quote is rejected even when another visitor is selected; remove the quote to use the selected visitor, or quote a valid message. Stale, blocked, or malformed visitor-selection controls are consumed and never forwarded as chat text.
 
@@ -32,11 +32,19 @@ Dockerfile, compose.yaml     optional digest-pinned container
 LICENSE                      full GNU AGPL-3.0-only text
 README.md, README_EN.md      setup and behavior
 SECURITY.md                  vulnerability and credential policy
+migrations/0001_init.sql     D1 schema for the Workers runtime
 scripts/audit-source.cjs     token and runtime-data scan
-src/relay.cjs                SQLite state and message routing
+scripts/set-webhook.mjs      register or remove the Telegram webhook
+src/core.cjs                 routing core shared by both runtimes
+src/storage-node.cjs         SQLite storage for Node
+src/storage-d1.cjs           D1 storage for Workers
+src/relay.cjs                Node entry point and invite/status commands
 src/service.cjs               poller, identity checks, process lifecycle
+src/worker.mjs               Workers webhook and scheduled cleanup
 src/telegram.cjs              small Telegram Bot API client
+wrangler.jsonc               Workers and D1 binding configuration
 test/relay.test.cjs           offline routing tests
+test/worker.test.cjs         offline Workers webhook and D1 tests
 test/audit.test.cjs           private-key history audit test
 .env.example                 empty configuration template
 var/                          local credential and runtime state, ignored
@@ -97,16 +105,28 @@ docker compose exec relay node src/service.cjs invite
 
 The container runs as the mapped host UID/GID and persists its private state in var/. Use docker compose down to stop it; the runtime directory remains on the host.
 
+## Cloudflare Workers deployment
+
+The Workers runtime needs no always-on process: Telegram pushes updates to a webhook, state lives in D1, and a daily Cron Trigger removes routing, guest, and processed-update records older than 30 days. The admin is configured directly instead of bound by invite.
+
+1. Run `npx --yes wrangler@4 login`, then `npx --yes wrangler@4 d1 create xvsvt-telegram-private-relay`.
+2. Put the printed database ID in `wrangler.jsonc`, and set `BOT_USERNAME` and `OWNER_ID` to your bot username and numeric Telegram ID. These are not secrets.
+3. Set the two secrets with `npx --yes wrangler@4 secret put BOT_TOKEN` and `npx --yes wrangler@4 secret put WEBHOOK_SECRET`. Generate the webhook secret yourself (at least 16 random URL-safe characters) and keep it only in Cloudflare and your password manager.
+4. Run `npm run cf:d1:migrate`, then `npm run cf:deploy`.
+5. Set `BOT_TOKEN`, `WEBHOOK_SECRET`, and `WEBHOOK_URL` (pointing at `https://<your-worker>/telegram/webhook`) in your shell environment, then run `npm run cf:webhook`. Registration uses one connection, `message` updates only, and a secret header that the Worker verifies on every push.
+
+One bot cannot use long polling and a webhook at the same time. Stop the Node runtime before switching to Workers; to switch back, run `scripts/set-webhook.mjs --delete` first, then start polling. The Worker's `/health` path should return `ok`. The Workers free tier is ample for a personal contact relay, but usage beyond the free request or D1 row allowances will be limited.
+
 ## Privacy and data retention
 
-The bot copies visitor messages to the admin's Telegram chat. SQLite does not contain message bodies or media. It stores:
+The bot copies visitor messages to the admin's Telegram chat. SQLite / D1 does not contain message bodies or media. It stores:
 
 - Telegram IDs, display names, usernames, last activity, and the latest visitor-side message ID. Unblocked guest records expire after 30 days without activity.
 - Message-ID mappings between the admin and visitor chats, retained for 30 days.
 - Blocked Telegram IDs, until explicitly unblocked.
-- Admin ID, selected contact, polling offset, invite hash, and local process status.
+- Admin ID and selected contact, plus the Node runtime's polling offset, invite hash, and local process status, or the Workers runtime's processed update IDs.
 
-Telegram retains the actual visitor and admin conversations. SQLite is not encrypted. Protect the environment file, var/, and backups with filesystem permissions. A BotFather token can control the entire bot.
+Telegram retains the actual visitor and admin conversations. The Node SQLite file is not encrypted, so protect the environment file, var/, and backups with filesystem permissions; on Workers, routing metadata lives in your Cloudflare D1 and the bot token and webhook secret live in Workers Secrets. A BotFather token can control the entire bot.
 
 If a token has appeared in a public post, chat, issue, or repository, revoke it in BotFather and issue a new one. Deleting a Git commit does not revoke a token.
 
@@ -119,7 +139,7 @@ npm test
 npm run audit
 ~~~
 
-The 22 tests cover routing with a mock Bot API and temporary SQLite databases, plus source auditing with temporary Git repositories. They never contact Telegram, send messages, or read deployment environment variables. The source audit scans the current working tree, exact Git index blobs, and blobs reachable from local Git refs. It detects common Bot/GitHub token patterns, private-key PEM headers, and private runtime paths. Git-ignored local `.env` files that are not forcibly staged are not read; a staged private path is rejected. Run the audit before the first public commit; later runs also inspect committed history. GitHub Actions runs syntax checks, all 22 offline tests, and the source audit on Node.js 22 and 24 with read-only repository permissions. It also builds the container and checks state and invite persistence with networking disabled, a read-only root filesystem, and a writable private volume.
+The 27 tests cover routing with a mock Bot API and temporary SQLite databases, Workers webhook and D1 behaviour over a temporary SQLite database, plus source auditing with temporary Git repositories. They never contact Telegram, send messages, or read deployment environment variables. The source audit scans the current working tree, exact Git index blobs, and blobs reachable from local Git refs. It detects common Bot/GitHub token patterns, private-key PEM headers, and private runtime paths. Git-ignored local `.env` files that are not forcibly staged are not read; a staged private path is rejected. Run the audit before the first public commit; later runs also inspect committed history. GitHub Actions runs syntax checks, all 27 offline tests, and the source audit on Node.js 22 and 24 with read-only repository permissions. It also builds the container and checks state and invite persistence with networking disabled, a read-only root filesystem, and a writable private volume.
 
 ## Operational boundaries
 
@@ -127,6 +147,6 @@ The 22 tests cover routing with a mock Bot API and temporary SQLite databases, p
 - Bots blocked by a recipient, inaccessible accounts, and Telegram message types that cannot be copied may fail.
 - An existing Webhook stops startup. The service does not silently remove it.
 - Credentials and message content are not written to logs. An ambiguous network result is reported and never automatically resent.
-- SQLite commits routing state and update offsets together. Telegram's API and the local database cannot share a transaction; a power loss in the brief interval after Telegram accepts a message and before SQLite commits can exceptionally cause that update to replay.
+- SQLite commits routing state and update offsets together; a D1 batch commits routing state and the processed update ID together. Telegram's API and either database cannot share a transaction; a failure in the brief interval after Telegram accepts a message and before the database commits can exceptionally cause that update to replay.
 
 See [architecture](docs/ARCHITECTURE.md), [security policy](SECURITY.md), [contributing](CONTRIBUTING.md), and [changelog](CHANGELOG.md).

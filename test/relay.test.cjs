@@ -13,7 +13,7 @@ test('Telegram explicit retry_after is honored once, and copy requests carry no 
   let requests = 0;
   const call = makeApi('dummy-secret', async (url, options) => {
     assert.equal(url, 'https://api.telegram.org/botdummy-secret/copyMessage');
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     assert.equal(options.method, 'POST');
     assert.deepEqual(JSON.parse(options.body), { message_id: 71 });
     ++requests;
