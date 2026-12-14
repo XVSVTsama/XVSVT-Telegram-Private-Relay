@@ -5,6 +5,8 @@
 - Add a Cloudflare Workers runtime: secret-checked Telegram webhook, D1 routing state with processed-update deduplication, configured owner ID, and daily Cron retention cleanup.
 - Extract the routing core shared by the Node and Workers runtimes; Node keeps long polling, invite binding, and local SQLite.
 - Add Wrangler configuration, a D1 migration, a webhook registration script, and offline Workers tests.
+- Add guest human verification: Cloudflare Turnstile on Workers and an arithmetic challenge on Node, both disableable with CAPTCHA_MODE=off.
+- Claim processed update IDs before delivery on Workers, merge D1 round trips, and add guest/link indexes.
 
 ## 1.0.0 — 2026-12-13
 

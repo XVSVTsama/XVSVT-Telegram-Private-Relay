@@ -4,7 +4,8 @@
 
 - src/core.cjs holds the routing logic shared by both runtimes and depends only on a storage interface and a Telegram API caller.
 - src/service.cjs validates configuration and bot identity, checks that no webhook is registered, and starts one long-polling worker protected by util-linux flock. src/storage-node.cjs persists state in local SQLite.
-- src/worker.mjs is the Cloudflare Workers entry point. It verifies the webhook secret header, takes the owner ID from configuration, and runs retention cleanup from a Cron Trigger. src/storage-d1.cjs persists the same routing state in D1, plus processed update IDs for webhook-retry deduplication.
+- src/worker.mjs is the Cloudflare Workers entry point. It verifies the webhook secret header, takes the owner ID from configuration, serves the Turnstile verification page and its two same-origin JSON endpoints, and runs retention cleanup from a Cron Trigger. src/storage-d1.cjs persists the same routing state in D1, plus processed update IDs claimed before delivery for webhook-retry deduplication.
+- Guest verification is mode-based: `off`, `local` (arithmetic challenge, the Node default, src/captcha.cjs), or `turnstile` (the Workers default, src/turnstile.cjs). Challenge tokens are stored only as SHA-256 hashes; a verified guest is recorded on the guest row.
 - src/telegram.cjs is a small built-in-fetch client shared by both runtimes. It posts JSON, limits each request, removes URLs and response bodies from thrown errors, and retries only an explicit Telegram 429 with a bounded retry_after value.
 - test/relay.test.cjs and test/worker.test.cjs supply a fake Bot API and temporary databases (the D1 tests execute the real migration and SQL over node:sqlite). Tests never issue HTTP requests.
 
@@ -46,7 +47,7 @@ Long polling uses one worker per database directory. The exclusive flock is inhe
 
 Telegram's copyMessage success response includes the new destination message ID. Only then does the service create the routing mapping. An explicit 429 response is retried at most once for retry_after between 1 and 20 seconds. Network and malformed-response failures are ambiguous; they are reported and not automatically replayed as a second send.
 
-A local SQLite transaction saves a successfully handled update's message mapping and next polling offset together; on Workers, a D1 batch saves the mapping and processed update ID together. Telegram cannot join either transaction. A failure between a successful Telegram send and the database commit can re-present the update, so one duplicate copy is possible in that narrow crash window. Message bodies are never kept as an outbox, which avoids retaining sensitive content.
+A local SQLite transaction saves a successfully handled update's message mapping and next polling offset together. On Workers, the processed update ID is claimed in D1 before delivery and released only when delivery fails, so a Telegram retry after a successful send is a no-op instead of a duplicate; the mapping, active guest, and last-message ID then commit in one D1 batch. Telegram cannot join either transaction. Message bodies are never kept as an outbox, which avoids retaining sensitive content.
 
 ## Reproducibility and audit
 

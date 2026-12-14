@@ -7,9 +7,9 @@ const { openNodeStore } = require('./storage-node.cjs');
  * Self-hosted Node entry point. Routing lives in core.cjs; this wrapper keeps
  * the synchronous invite/status commands used by service.cjs.
  */
-function openRelay(file, call, now = Date.now, botUsername = 'telegrambot') {
+function openRelay(file, call, now = Date.now, botUsername = 'telegrambot', options = {}) {
   const store = openNodeStore(file);
-  const relay = createRelay({ store, call, now, botUsername });
+  const relay = createRelay({ store, call, now, botUsername, ...options });
   return {
     handle: relay.handle,
     cleanup: relay.cleanup,

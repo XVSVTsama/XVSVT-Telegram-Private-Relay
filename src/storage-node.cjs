@@ -16,11 +16,19 @@ function openNodeStore(file) {
     'DROP INDEX IF EXISTS links_guest;' +
     'CREATE TABLE IF NOT EXISTS blocked (guest INTEGER PRIMARY KEY);' +
     'CREATE TABLE IF NOT EXISTS guests (id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT, last_seen INTEGER NOT NULL, last_message INTEGER);' +
-    'CREATE INDEX IF NOT EXISTS guests_last_seen ON guests(last_seen DESC, id DESC);',
+    'CREATE INDEX IF NOT EXISTS guests_last_seen ON guests(last_seen DESC, id DESC);' +
+    'CREATE TABLE IF NOT EXISTS verification_challenges (guest INTEGER PRIMARY KEY, answer INTEGER NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, verified_at INTEGER, last_prompt_at INTEGER);' +
+    'CREATE INDEX IF NOT EXISTS verification_challenges_expiry ON verification_challenges(expires);' +
+    'CREATE TABLE IF NOT EXISTS turnstile_challenges (guest INTEGER PRIMARY KEY, challenge_hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, verified_at INTEGER, last_prompt_at INTEGER);' +
+    'CREATE INDEX IF NOT EXISTS turnstile_challenges_expiry ON turnstile_challenges(expires);' +
+    'CREATE INDEX IF NOT EXISTS turnstile_challenges_hash ON turnstile_challenges(challenge_hash);',
   );
   const guestColumns = db.prepare('PRAGMA table_info(guests)').all();
   if (!guestColumns.some(column => column.name === 'last_message')) {
     db.exec('ALTER TABLE guests ADD COLUMN last_message INTEGER');
+  }
+  if (!guestColumns.some(column => column.name === 'human_verified_at')) {
+    db.exec('ALTER TABLE guests ADD COLUMN human_verified_at INTEGER');
   }
   const stateColumns = db.prepare('PRAGMA table_info(state)').all();
   if (!stateColumns.some(column => column.name === 'active_guest')) {
@@ -59,6 +67,23 @@ function openNodeStore(file) {
     clearBlockedActive: sql('UPDATE state SET active_guest=NULL WHERE active_guest=?'),
     block: sql('INSERT OR IGNORE INTO blocked VALUES(?)'),
     unblock: sql('DELETE FROM blocked WHERE guest=?'),
+    banned: sql('SELECT 1 AS found FROM blocked WHERE guest=?'),
+    purgeChallenges: sql('DELETE FROM verification_challenges WHERE expires<=?'),
+    purgeTurnstile: sql('DELETE FROM turnstile_challenges WHERE expires<=?'),
+    getChallenge: sql('SELECT answer, expires, attempts, verified_at, last_prompt_at FROM verification_challenges WHERE guest=? AND expires>?'),
+    saveChallenge: sql('INSERT INTO verification_challenges(guest,answer,expires,attempts,verified_at,last_prompt_at) VALUES(?,?,?,0,NULL,NULL) ON CONFLICT(guest) DO UPDATE SET answer=excluded.answer, expires=excluded.expires, attempts=0, verified_at=NULL, last_prompt_at=NULL'),
+    createChallenge: sql('INSERT INTO verification_challenges(guest,answer,expires,attempts,verified_at,last_prompt_at) VALUES(?,?,?,0,NULL,NULL) ON CONFLICT(guest) DO UPDATE SET answer=excluded.answer, expires=excluded.expires, attempts=0, verified_at=NULL, last_prompt_at=NULL WHERE verification_challenges.expires<=? RETURNING guest'),
+    claimPrompt: sql('UPDATE verification_challenges SET last_prompt_at=? WHERE guest=? AND expires>? AND verified_at IS NULL AND (last_prompt_at IS NULL OR last_prompt_at<=?) RETURNING guest'),
+    recordAttempt: sql('UPDATE verification_challenges SET attempts=attempts+1 WHERE guest=? AND expires>? AND verified_at IS NULL AND attempts<5 RETURNING attempts'),
+    completeChallenge: sql('UPDATE verification_challenges SET expires=?, verified_at=? WHERE guest=? AND expires>? AND verified_at IS NULL AND attempts<5'),
+    consumeVerified: sql('DELETE FROM verification_challenges WHERE guest=? AND expires>? AND verified_at IS NOT NULL'),
+    humanVerified: sql('SELECT 1 AS found FROM guests WHERE id=? AND human_verified_at IS NOT NULL'),
+    getTurnstile: sql('SELECT challenge_hash,expires,verified_at,last_prompt_at FROM turnstile_challenges WHERE guest=? AND expires>?'),
+    getTurnstileByHash: sql('SELECT guest,challenge_hash,expires,verified_at,last_prompt_at FROM turnstile_challenges WHERE challenge_hash=? AND expires>?'),
+    createTurnstile: sql('INSERT INTO turnstile_challenges(guest,challenge_hash,expires,verified_at,last_prompt_at) VALUES(?,?,?,NULL,?) ON CONFLICT(guest) DO UPDATE SET challenge_hash=excluded.challenge_hash,expires=excluded.expires,verified_at=NULL,last_prompt_at=excluded.last_prompt_at WHERE turnstile_challenges.expires<=? OR (turnstile_challenges.verified_at IS NULL AND (turnstile_challenges.last_prompt_at IS NULL OR turnstile_challenges.last_prompt_at<=?)) RETURNING guest'),
+    completeTurnstile: sql('UPDATE turnstile_challenges SET verified_at=? WHERE challenge_hash=? AND expires>? AND verified_at IS NULL'),
+    consumeTurnstileGuest: sql('INSERT INTO guests(id,name,username,last_seen,last_message,human_verified_at) SELECT ?,?,?,?,NULL,? WHERE EXISTS(SELECT 1 FROM turnstile_challenges WHERE guest=? AND expires>? AND verified_at IS NOT NULL) ON CONFLICT(id) DO UPDATE SET name=excluded.name,username=excluded.username,last_seen=excluded.last_seen,human_verified_at=COALESCE(guests.human_verified_at,excluded.human_verified_at)'),
+    consumeTurnstileDelete: sql('DELETE FROM turnstile_challenges WHERE guest=? AND expires>? AND verified_at IS NOT NULL'),
   };
 
   const store = {
@@ -74,6 +99,60 @@ function openNodeStore(file) {
       statements.clearBlockedActive.run(id);
     },
     async unblock(id) { return statements.unblock.run(id).changes; },
+    async isBlocked(id) { return !!statements.banned.get(id); },
+    async getChallenge(guestId, now) {
+      const row = statements.getChallenge.get(guestId, now);
+      return row ? {
+        answer: row.answer, expires: row.expires, attempts: row.attempts,
+        verifiedAt: row.verified_at, lastPromptAt: row.last_prompt_at,
+      } : null;
+    },
+    async saveChallenge(guestId, answer, expires) {
+      statements.saveChallenge.run(guestId, answer, expires);
+    },
+    async createChallengeIfAbsent(guestId, answer, expires, now) {
+      return !!statements.createChallenge.get(guestId, answer, expires, now);
+    },
+    async claimChallengePrompt(guestId, now, cooldownMs) {
+      return !!statements.claimPrompt.get(now, guestId, now, now - cooldownMs);
+    },
+    async recordChallengeAttempt(guestId, now) {
+      return statements.recordAttempt.get(guestId, now)?.attempts ?? null;
+    },
+    async completeChallenge(guestId, now, verifiedExpires) {
+      return statements.completeChallenge.run(verifiedExpires, now, guestId, now).changes > 0;
+    },
+    async consumeVerified(guestId, now) {
+      return statements.consumeVerified.run(guestId, now).changes > 0;
+    },
+    async isHumanVerified(guestId) { return !!statements.humanVerified.get(guestId); },
+    async getTurnstileChallenge(guestId, now) {
+      const row = statements.getTurnstile.get(guestId, now);
+      return row ? {
+        challengeHash: row.challenge_hash, expires: row.expires,
+        verifiedAt: row.verified_at, lastPromptAt: row.last_prompt_at,
+      } : null;
+    },
+    async getTurnstileChallengeByHash(challengeHash, now) {
+      const row = statements.getTurnstileByHash.get(challengeHash, now);
+      return row ? {
+        guest: row.guest, challengeHash: row.challenge_hash, expires: row.expires,
+        verifiedAt: row.verified_at, lastPromptAt: row.last_prompt_at,
+      } : null;
+    },
+    async createTurnstileChallenge(guestId, challengeHash, expires, now, cooldownMs) {
+      return !!statements.createTurnstile.get(
+        guestId, challengeHash, expires, now, now, now - cooldownMs);
+    },
+    async completeTurnstileChallenge(challengeHash, now) {
+      return statements.completeTurnstile.run(now, challengeHash, now).changes > 0;
+    },
+    async consumeTurnstilePass(guestId, name, username, now) {
+      const changed = statements.consumeTurnstileGuest
+        .run(guestId, name, username, now, now, guestId, now).changes;
+      statements.consumeTurnstileDelete.run(guestId, now);
+      return changed > 0;
+    },
     async knownGuest(id, cutoff) { return !!statements.knownGuest.get(id, cutoff); },
     async guestState(id, cutoff) { return statements.guestState.get(id, cutoff) || null; },
     async listGuests(cutoff) { return statements.guests.all(cutoff); },
@@ -82,10 +161,12 @@ function openNodeStore(file) {
     },
     async findReverse(guest, original, cutoff) { return statements.reverse.get(guest, original, cutoff) || null; },
     async latestRef(guest, cutoff) { return statements.latest.get(guest, cutoff, guest, cutoff) || null; },
-    async cleanup(cutoff) {
+    async cleanup(cutoff, now = Date.now()) {
       statements.purgeRoutes.run(cutoff);
       statements.purgeLinks.run(cutoff);
       statements.purgeGuests.run(cutoff);
+      statements.purgeChallenges.run(now);
+      statements.purgeTurnstile.run(now);
       statements.clearStaleActive.run(cutoff);
     },
     // Polling redelivery is governed by the offset, so claiming is just the

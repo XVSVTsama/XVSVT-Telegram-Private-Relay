@@ -1,6 +1,10 @@
 'use strict';
+const { createArithmeticChallenge } = require('./captcha.cjs');
+const { createChallengeToken, hashChallengeToken } = require('./turnstile.cjs');
 
 const HOUR = 3600000;
+const CHALLENGE_TTL = 10 * 60 * 1000;
+const CHALLENGE_PROMPT_COOLDOWN = 5000;
 const TTL = 30 * 24 * HOUR;
 const content = ['text', 'photo', 'video', 'animation', 'audio', 'document', 'voice',
   'video_note', 'sticker', 'location', 'venue', 'contact', 'dice', 'poll'];
@@ -34,7 +38,15 @@ function guestUsername(from) {
  * supplies the Telegram Bot API; Node/SQLite and Workers/D1 provide those
  * pieces without duplicating routing behaviour.
  */
-function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot', ownerId = null }) {
+function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot', ownerId = null,
+  captchaMode = 'local', verificationUrl = '', log = () => {} }) {
+  if (captchaMode !== 'local' && captchaMode !== 'off' && captchaMode !== 'turnstile') {
+    throw new Error('CAPTCHA_MODE');
+  }
+  if (captchaMode === 'turnstile' && !/^https:\/\/[a-z0-9.-]+$/.test(verificationUrl)) {
+    throw new Error('TURNSTILE_CONFIG');
+  }
+  verificationUrl = verificationUrl.replace(/\/$/, '');
   botUsername = String(botUsername).replace(/^@/, '').trim().toLowerCase();
   if (!/^[a-z0-9_]{5,32}$/.test(botUsername)) throw new Error('USERNAME');
   if (ownerId !== null && (!Number.isSafeInteger(ownerId) || ownerId <= 0)) throw new Error('OWNER');
@@ -82,7 +94,7 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
     if (!force && at < nextPurge) return;
     // Claim the slot before awaiting so overlapping callers cannot purge twice.
     nextPurge = at + HOUR;
-    await store.cleanup(at - TTL);
+    await store.cleanup(at - TTL, at);
   }
 
   async function tell(id, text, replyMarkup) {
@@ -91,6 +103,23 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
     } catch (error) {
       if (error.code === 401) throw error;
     }
+  }
+
+  async function promptChallenge(id, prompt) {
+    const current = now();
+    if (!await store.claimChallengePrompt(id, current, CHALLENGE_PROMPT_COOLDOWN)) return;
+    await tell(id, '请完成简单计算以验证你是真人：' + prompt + '（10 分钟内有效）');
+  }
+
+  async function promptTurnstile(id) {
+    const current = now();
+    const token = createChallengeToken();
+    const issued = await store.createTurnstileChallenge(
+      id, await hashChallengeToken(token), current + CHALLENGE_TTL, current, CHALLENGE_PROMPT_COOLDOWN);
+    if (!issued) return;
+    await tell(id, '请先完成 Cloudflare 人机验证，再发送需要转交的消息（链接 10 分钟内有效）。', {
+      inline_keyboard: [[{ text: '开始 Cloudflare 人机验证', url: verificationUrl + '/verify#' + token }]],
+    });
   }
 
   async function deliver(m, owner, state) {
@@ -111,8 +140,65 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
 
     const admin = id === owner;
     const selected = state.active_guest || null;
-    // saveGuest reports false for a blocked guest without writing anything.
-    if (!admin && !await store.saveGuest(id, guestName(m.from), guestUsername(m.from), now())) return;
+    if (!admin && captchaMode === 'off') {
+      // saveGuest reports false for a blocked guest without writing anything.
+      if (!await store.saveGuest(id, guestName(m.from), guestUsername(m.from), now())) return;
+    }
+    if (!admin && captchaMode === 'turnstile') {
+      if (await store.isHumanVerified(id)) {
+        if (!await store.saveGuest(id, guestName(m.from), guestUsername(m.from), now())) return;
+      } else if (await store.isBlocked(id)) {
+        return;
+      } else {
+        const current = now();
+        const challenge = await store.getTurnstileChallenge(id, current);
+        if (challenge?.verifiedAt) {
+          if (!await store.consumeTurnstilePass(id, guestName(m.from), guestUsername(m.from), current)) return;
+        } else {
+          await promptTurnstile(id);
+          return;
+        }
+      }
+    }
+    if (!admin && captchaMode === 'local') {
+      if (await store.isBlocked(id)) return;
+      if (await store.knownGuest(id, now() - TTL)) {
+        await store.saveGuest(id, guestName(m.from), guestUsername(m.from), now());
+      } else {
+        const challenge = await store.getChallenge(id, now());
+        if (challenge?.verifiedAt) {
+          if (!await store.consumeVerified(id, now())) return;
+          await store.saveGuest(id, guestName(m.from), guestUsername(m.from), now());
+        } else if (challenge) {
+          if (challenge.attempts >= 5) return;
+          if (typeof m.text === 'string' && /^-?\d+$/.test(text)) {
+            if (Number(text) === challenge.answer) {
+              const verifiedAt = now();
+              if (await store.completeChallenge(id, verifiedAt, verifiedAt + HOUR)) {
+                await tell(id, '验证通过。请重新发送刚才的内容，消息才会转交给管理员。');
+              }
+              return;
+            }
+            const attempts = await store.recordChallengeAttempt(id, now());
+            if (attempts !== null) {
+              await tell(id, attempts >= 5
+                ? '答案不正确，尝试次数已用完。请等待本题过期后重新验证。'
+                : '答案不正确，还可尝试 ' + (5 - attempts) + ' 次。');
+            }
+            return;
+          }
+          const left = Math.min(20, challenge.answer - 1);
+          await promptChallenge(id, left + ' + ' + (challenge.answer - left) + ' = ?');
+          return;
+        } else {
+          const generated = createArithmeticChallenge();
+          if (await store.createChallengeIfAbsent(id, generated.answer, now() + CHALLENGE_TTL, now())) {
+            await promptChallenge(id, generated.prompt);
+          }
+          return;
+        }
+      }
+    }
     const command = text.match(/^\/(start|help)(?:@([a-zA-Z0-9_]+))?(?:\s|$)/i);
     if (command && (!command[2] || command[2].toLowerCase() === botUsername)) {
       await tell(id, admin ? adminHelp : guestHelp, admin ? await keyboardFor(selected) : undefined);
@@ -203,10 +289,33 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
       copied = await call('copyMessage', args);
     } catch (error) {
       if (error.code === 401) throw error;
-      const detail = error.code === 403 ? '对方目前无法接收消息。' :
-        error.code === 400 ? '此消息无法转交，试试普通文字或媒体。' : '暂时无法确认送达，请稍后核对。';
-      await tell(id, detail);
-      return;
+      if (!admin && error.code === 400 && typeof m.voice?.file_id === 'string' && m.voice.file_id) {
+        // Some voice messages cannot be copied; resend by file_id instead.
+        try {
+          copied = await call('sendVoice', {
+            chat_id: args.chat_id,
+            voice: m.voice.file_id,
+            ...(typeof m.caption === 'string' ? { caption: m.caption } : {}),
+            ...(Array.isArray(m.caption_entities) ? { caption_entities: m.caption_entities } : {}),
+            ...(args.reply_parameters ? { reply_parameters: args.reply_parameters } : {}),
+            ...(args.reply_markup ? { reply_markup: args.reply_markup } : {}),
+          });
+          log('sendVoice fallback result', copied?.message_id > 0 ? 'accepted' : 'missing_message_id');
+        } catch (fallbackError) {
+          log('sendVoice fallback error',
+            Number.isInteger(fallbackError?.code) ? fallbackError.code : 'TRANSPORT');
+          if (fallbackError.code === 401) throw fallbackError;
+          const detail = fallbackError.code === 403 ? '对方目前无法接收消息。' :
+            fallbackError.code === 400 ? '此消息无法转交，试试普通文字或媒体。' : '暂时无法确认送达，请稍后核对。';
+          await tell(id, detail);
+          return;
+        }
+      } else {
+        const detail = error.code === 403 ? '对方目前无法接收消息。' :
+          error.code === 400 ? '此消息无法转交，试试普通文字或媒体。' : '暂时无法确认送达，请稍后核对。';
+        await tell(id, detail);
+        return;
+      }
     }
     if (copied?.message_id > 0) {
       // Link, active guest, and last-message updates commit with the update

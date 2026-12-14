@@ -48,7 +48,7 @@ test('wrong bot identity and pre-existing webhook stop startup without changing 
 });
 
 const owner = 10123456789, a = 202, b = 303;
-function mock(t, persistent = false, botName = username) {
+function mock(t, persistent = false, botName = username, options = { captchaMode: 'off' }) {
   let now = 1797000000000;
   let next = 1, outgoing = 900;
   const calls = [];
@@ -59,7 +59,7 @@ function mock(t, persistent = false, botName = username) {
     if (api.reject && method === 'copyMessage') throw api.reject;
     return { message_id: ++outgoing };
   };
-  const create = () => openRelay(file, api, () => now, botName);
+  const create = () => openRelay(file, api, () => now, botName, options);
   let relay = create();
   t.after(() => {
     relay.close();
@@ -299,7 +299,7 @@ test('old database routes still accept administrator replies without inventing r
   legacy.close();
   const calls = [];
   let update = 1, outgoing = 900;
-  const relay = openRelay(file, async (method, body) => { calls.push({method, ...body}); return {message_id: ++outgoing}; });
+  const relay = openRelay(file, async (method, body) => { calls.push({method, ...body}); return {message_id: ++outgoing}; }, Date.now, username, { captchaMode: 'off' });
   t.after(() => {
     relay.close();
     if (path.dirname(dir) === os.tmpdir() && path.basename(dir).startsWith('pm-relay-')) fs.rmSync(dir, {recursive: true});
@@ -413,4 +413,36 @@ test('Reply Keyboard excludes blocked guests and cannot select them', async t =>
   await ctx.send(owner, buttonA.text);
   assert.equal(ctx.last.method, 'sendMessage');
   assert.match(ctx.last.text, /按钮已失效|不可用/);
+});
+
+test('local arithmetic verification gates new guests until answered', async t => {
+  const ctx = mock(t, false, username, { captchaMode: 'local' });
+  await ctx.bind();
+  await ctx.send(a, 'hello');
+  assert.equal(ctx.last.method, 'sendMessage');
+  assert.equal(ctx.last.chat_id, a);
+  const prompt = ctx.last.text.match(/(\d+) \+ (\d+) = \?/);
+  assert.ok(prompt, ctx.last.text);
+  const answer = Number(prompt[1]) + Number(prompt[2]);
+  await ctx.send(a, String(answer + 1));
+  assert.match(ctx.last.text, /答案不正确/);
+  assert.equal(ctx.calls.filter(call => call.method === 'copyMessage').length, 0);
+  await ctx.send(a, String(answer));
+  assert.match(ctx.last.text, /验证通过/);
+  await ctx.send(a, 'hello again');
+  assert.equal(ctx.last.method, 'copyMessage');
+  assert.equal(ctx.last.chat_id, owner);
+  await ctx.send(a, 'direct now');
+  assert.equal(ctx.last.method, 'copyMessage');
+  assert.equal(ctx.last.chat_id, owner);
+});
+
+test('guest voice falls back to sendVoice when copyMessage is rejected', async t => {
+  const ctx = mock(t);
+  await ctx.bind();
+  ctx.api.reject = Object.assign(new Error('TELEGRAM_400'), { code: 400 });
+  await ctx.send(a, undefined, undefined, { voice: { file_id: 'voice-file' } });
+  assert.equal(ctx.last.method, 'sendVoice');
+  assert.equal(ctx.last.chat_id, owner);
+  assert.equal(ctx.last.voice, 'voice-file');
 });

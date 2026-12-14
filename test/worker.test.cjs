@@ -54,11 +54,12 @@ function fakeD1() {
   };
 }
 
-async function setup(t, respond) {
+async function setup(t, respond, workerOptions = {}, envOverrides = {}) {
   const { makeWorker } = await import('../src/worker.mjs');
   const calls = [];
   let outgoing = 900;
   const worker = makeWorker({
+    ...workerOptions,
     makeCall: () => async (method, body) => {
       calls.push({ method, ...body });
       if (respond) return respond(method, body, calls.length);
@@ -71,6 +72,8 @@ async function setup(t, respond) {
     BOT_USERNAME: 'examplebot',
     OWNER_ID: String(owner),
     WEBHOOK_SECRET: secret,
+    CAPTCHA_MODE: 'off',
+    ...envOverrides,
   };
   t.after(() => env.DB.raw.close());
   const post = (update, headers = {}) => worker.fetch(new Request('https://relay.example/telegram/webhook', {
@@ -192,4 +195,60 @@ test('blocked guests are not written back on each message', async t => {
   assert.equal(ctx.calls.length, callsBefore);
   assert.equal(
     ctx.env.DB.raw.prepare('SELECT last_seen FROM guests WHERE id=?').get(guest).last_seen, seen);
+});
+
+test('turnstile verification gates new guests until completed in the browser', async t => {
+  const verified = [];
+  const ctx = await setup(t, null, {
+    verifyTurnstile: async options => { verified.push(options); return true; },
+  }, {
+    CAPTCHA_MODE: 'turnstile',
+    TURNSTILE_SITE_KEY: 'test-site-key-0123456789',
+    TURNSTILE_SECRET: 'test-turnstile-secret-0123456789',
+    TURNSTILE_HOSTNAME: 'relay.example.com',
+  });
+  await ctx.post(ctx.message(guest, 'hello'));
+  assert.equal(ctx.lastId, 901);
+  const prompt = ctx.calls.at(-1);
+  assert.equal(prompt.method, 'sendMessage');
+  const url = prompt.reply_markup.inline_keyboard[0][0].url;
+  const token = url.split('#')[1];
+  assert.match(url, /^https:\/\/relay\.example\.com\/verify#/);
+  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(ctx.calls.filter(call => call.method === 'copyMessage').length, 0);
+
+  const page = await ctx.worker.fetch(new Request('https://relay.example.com/verify'), ctx.env);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /Cloudflare 人机验证/);
+
+  const post = (path, body, origin = 'https://relay.example.com') =>
+    ctx.worker.fetch(new Request('https://relay.example.com' + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin },
+      body: JSON.stringify(body),
+    }), ctx.env);
+  assert.equal((await post('/verify/challenge', { challenge: token }, 'https://evil.example')).status, 403);
+  const challenge = await post('/verify/challenge', { challenge: token });
+  assert.equal(challenge.status, 200);
+  const { sitekey, cdata } = await challenge.json();
+  assert.equal(sitekey, 'test-site-key-0123456789');
+  assert.match(cdata, /^[0-9a-f]{64}$/);
+
+  const complete = await post('/verify/complete', { challenge: token, token: 'turnstile-token' });
+  assert.equal(complete.status, 200);
+  assert.deepEqual(await complete.json(), { ok: true });
+  assert.equal(verified[0].expectedHostname, 'relay.example.com');
+  assert.equal(verified[0].expectedCdata, cdata);
+
+  await ctx.post(ctx.message(guest, 'hello again'));
+  assert.equal(ctx.calls.at(-1).method, 'copyMessage');
+  assert.equal(ctx.calls.at(-1).chat_id, owner);
+  const row = ctx.env.DB.raw.prepare(
+    'SELECT human_verified_at, last_seen FROM guests WHERE id=?').get(guest);
+  assert.ok(row.human_verified_at > 0);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await ctx.post(ctx.message(guest, 'direct now'));
+  assert.equal(ctx.calls.at(-1).method, 'copyMessage');
+  assert.ok(ctx.env.DB.raw.prepare('SELECT last_seen FROM guests WHERE id=?')
+    .get(guest).last_seen > row.last_seen);
 });

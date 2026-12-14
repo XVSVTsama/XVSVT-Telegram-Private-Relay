@@ -1,6 +1,6 @@
 {
   // Cloudflare Workers deployment. Secrets are set with `wrangler secret put`,
-  // never committed here: BOT_TOKEN and WEBHOOK_SECRET.
+  // never committed here: BOT_TOKEN, WEBHOOK_SECRET and TURNSTILE_SECRET.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "xvsvt-telegram-private-relay",
   "main": "src/worker.mjs",
@@ -9,7 +9,12 @@
   "vars": {
     // Replace both values before deploying.
     "BOT_USERNAME": "your_private_relay_bot",
-    "OWNER_ID": "0"
+    "OWNER_ID": "0",
+    // Guest verification: turnstile (default) or off. The hostname must be
+    // the Worker's own custom domain and a Turnstile widget hostname.
+    "CAPTCHA_MODE": "turnstile",
+    "TURNSTILE_SITE_KEY": "REPLACE_WITH_TURNSTILE_SITE_KEY",
+    "TURNSTILE_HOSTNAME": "relay.example.com"
   },
   "d1_databases": [
     {

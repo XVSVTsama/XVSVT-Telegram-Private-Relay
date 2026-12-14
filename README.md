@@ -49,10 +49,12 @@ Telegram 官方 Bot API 的 [copyMessage](https://core.telegram.org/bots/api#cop
 .
 ├── .github/workflows/ci.yml     Node.js 22 / 24 CI、测试及安全扫描
 ├── docs/ARCHITECTURE.md         路由、存储、失败边界
-├── migrations/0001_init.sql     Workers 版 D1 表结构
+├── migrations/                 Workers 版 D1 表结构与迁移
 ├── scripts/audit-source.cjs     凭据及运行数据扫描
 ├── scripts/set-webhook.mjs      注册或删除 Telegram Webhook
 ├── src/core.cjs                 两个运行时共用的双向路由核心
+├── src/captcha.cjs              Node 版算术验证题目
+├── src/turnstile.cjs            Workers 版 Turnstile 验证页与核验
 ├── src/storage-node.cjs         Node 版 SQLite 存储
 ├── src/storage-d1.cjs           Workers 版 D1 存储
 ├── src/relay.cjs                Node 版入口与邀请/状态命令
@@ -129,11 +131,11 @@ docker compose exec relay node src/service.cjs invite
 
 ## Cloudflare Workers 部署
 
-Workers 版不需要常驻进程：Telegram 通过 Webhook 推送更新，状态存入 D1，每天由 Cron Trigger 清理 30 天前的路由、访客和已处理更新记录。管理员不再用邀请链接绑定，而是在配置中直接填写你的 Telegram 数字 ID。
+Workers 版不需要常驻进程：Telegram 通过 Webhook 推送更新，状态存入 D1，每天由 Cron Trigger 清理 30 天前的路由、访客和已处理更新记录。管理员不再用邀请链接绑定，而是在配置中直接填写你的 Telegram 数字 ID。新访客默认先完成 Cloudflare Turnstile 人机验证（`CAPTCHA_MODE=turnstile`）才能转交消息；Node 版默认是算术验证（`CAPTCHA_MODE=local`），两边都可设为 `off` 关闭。
 
 1. 登录 Cloudflare 并创建 D1 数据库：`npx --yes wrangler@4 login`，然后 `npx --yes wrangler@4 d1 create xvsvt-telegram-private-relay`。
-2. 把命令输出的数据库 ID 填入 `wrangler.jsonc` 的 `database_id`，并把 `BOT_USERNAME`、`OWNER_ID` 改成你的 Bot 用户名和 Telegram 数字 ID。这三项不是密钥。
-3. 用 `npx --yes wrangler@4 secret put BOT_TOKEN` 和 `npx --yes wrangler@4 secret put WEBHOOK_SECRET` 设置两个密钥。后者自己生成一段至少 16 位的随机字符串，只保存在 Cloudflare 和你自己的密码管理器里。
+2. 把命令输出的数据库 ID 填入 `wrangler.jsonc` 的 `database_id`，并把 `BOT_USERNAME`、`OWNER_ID` 改成你的 Bot 用户名和 Telegram 数字 ID。在 Cloudflare 创建 Turnstile 小部件（主机名填 Worker 的自定义域名），把站点密钥和该域名填入 `TURNSTILE_SITE_KEY`、`TURNSTILE_HOSTNAME`。这些不是密钥。
+3. 用 `npx --yes wrangler@4 secret put` 分别设置 `BOT_TOKEN`、`WEBHOOK_SECRET` 和 `TURNSTILE_SECRET` 三个密钥。Webhook 密钥自己生成一段至少 16 位的随机字符串，只保存在 Cloudflare 和你自己的密码管理器里。
 4. 执行 `npm run cf:d1:migrate` 建表，再执行 `npm run cf:deploy` 部署。
 5. 在当前终端环境中设置 `BOT_TOKEN`、`WEBHOOK_SECRET` 和指向 `https://<你的 Worker 域名>/telegram/webhook` 的 `WEBHOOK_URL`，然后运行 `npm run cf:webhook` 注册 Webhook。脚本以单连接、只接收 `message` 更新的方式注册，并要求 Telegram 在每次推送时带上密钥请求头，Worker 会校验它。
 
@@ -148,9 +150,9 @@ npm test
 npm run audit
 ~~~
 
-27 项测试包括使用模拟 Telegram API 与临时 SQLite 的路由测试、使用临时 SQLite 模拟 D1 的 Workers 测试，以及使用临时 Git 仓库的审计测试。测试不发送消息、不调用 BotFather、不读取部署环境变量。源码扫描当前工作区、Git 暂存区和所有本地 refs 可达的历史 blob，检测常见 Bot/GitHub Token、私钥头和运行时私密路径；被 Git 忽略且未强制暂存的本机 `.env` 不会被读取；被强制暂存的私密路径会被拒绝。首次公开提交前要运行审计，之后的审计会覆盖已提交历史。
+34 项测试包括使用模拟 Telegram API 与临时 SQLite 的路由测试、使用临时 SQLite 模拟 D1 的 Workers 测试，以及使用临时 Git 仓库的审计测试。测试不发送消息、不调用 BotFather、不读取部署环境变量。源码扫描当前工作区、Git 暂存区和所有本地 refs 可达的历史 blob，检测常见 Bot/GitHub Token、私钥头和运行时私密路径；被 Git 忽略且未强制暂存的本机 `.env` 不会被读取；被强制暂存的私密路径会被拒绝。首次公开提交前要运行审计，之后的审计会覆盖已提交历史。
 
-CI 在 Node.js 22 和 24 上重跑同样的语法检查、27 项离线测试和源码扫描，并采用只读仓库权限。CI 还会构建容器，并在断网、只读根文件系统与可写私有卷下检查状态和一次性邀请持久化。Node 包锁文件内没有第三方运行时包。
+CI 在 Node.js 22 和 24 上重跑同样的语法检查、34 项离线测试和源码扫描，并采用只读仓库权限。CI 还会构建容器，并在断网、只读根文件系统与可写私有卷下检查状态和一次性邀请持久化。Node 包锁文件内没有第三方运行时包。
 
 ## 隐私与存储
 
@@ -160,8 +162,9 @@ Bot 需要把访客消息从访客聊天复制到你的 Telegram 管理聊天。
 - 管理员聊天和访客聊天间的消息 ID 对应关系，30 天后清除。
 - 被屏蔽用户的 Telegram ID；解除屏蔽时删除。
 - 管理员 ID、当前回复键盘选择，以及 Node 版的长轮询 offset、一次性邀请摘要和本机进程状态，或 Workers 版的已处理更新 ID。
+- 验证状态：访客是否已通过人机验证及时间；未完成的验证挑战只保存令牌的 SHA-256 摘要（Turnstile）或算术题答案，过期即清除。
 
-Bot 管理员聊天和访客聊天内容仍由 Telegram 本身保留。Node 版 SQLite 文件未加密，请保护 .env、var/ 和备份，不要将它们放入公开同步目录；Workers 版的路由元数据保存在你的 Cloudflare D1 中，Bot Token 与 Webhook 密钥保存在 Workers Secret 中。Bot API Token 是最高权限的凭据，能控制整个 Bot。
+Bot 管理员聊天和访客聊天内容仍由 Telegram 本身保留。Node 版 SQLite 文件未加密，请保护 .env、var/ 和备份，不要将它们放入公开同步目录；Workers 版的路由元数据保存在你的 Cloudflare D1 中，Bot Token、Webhook 密钥与 Turnstile 密钥保存在 Workers Secret 中。Bot API Token 是最高权限的凭据，能控制整个 Bot。
 
 如果 Token 已经被公开发到聊天或仓库，**立即在 BotFather 撤销它并换发新 Token**；仅从 Git 删除旧提交不能撤销凭据。
 
@@ -171,6 +174,6 @@ Bot 管理员聊天和访客聊天内容仍由 Telegram 本身保留。Node 版 
 - 不再连接的账号、被对方屏蔽的 Bot 和 Telegram 不支持复制的特殊服务消息无法送达。
 - Node 版服务发现已有 Webhook 时会停止启动，不会自行删除或覆盖它；Workers 版只接受带正确密钥请求头的 Webhook 推送。
 - Bot Token、用户名与 API 响应不进入日志；网络失败只提示双方核对，不会盲目重发一条结果不确定的消息。
-- SQLite 事务会一并保存更新 offset 和消息路由，D1 批处理会一并保存已处理更新 ID 和消息路由。Telegram API 与任一数据库之间没有跨系统事务保证；在 Telegram 已接受发送、但数据库尚未提交的瞬间失败，极少数情况下可能重放该条消息。
+- SQLite 事务会一并保存更新 offset 和消息路由；Workers 版在投递前先在 D1 占位已处理更新 ID，投递失败才释放占位供 Telegram 重试，路由与访客状态在投递后一批提交。Telegram API 与任一数据库之间没有跨系统事务保证。
 
 详见 [架构及存储说明](docs/ARCHITECTURE.md)、[安全政策](SECURITY.md)、[贡献说明](CONTRIBUTING.md) 和 [变更记录](CHANGELOG.md)。

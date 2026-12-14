@@ -15,13 +15,19 @@ const health = file('status.json');
 const command = process.argv[2];
 const bot = (process.env.BOT_USERNAME || '').trim().replace(/^@/, '').toLowerCase();
 const validBot = username => /^[a-z0-9_]{5,32}$/.test(username);
+// The Node runtime has no verification web server, so Turnstile is Worker-only.
+const captchaMode = process.env.CAPTCHA_MODE ?? 'local';
+function requireCaptcha() {
+  if (captchaMode !== 'local' && captchaMode !== 'off') throw new Error('CAPTCHA_MODE');
+}
 function requireBot() { if (!validBot(bot)) throw new Error('USERNAME'); }
 function requireConfiguration() {
   requireBot();
   if (!validToken(process.env.BOT_TOKEN || '')) throw new Error('TOKEN');
+  requireCaptcha();
 }
 const report = obj => console.log(JSON.stringify(obj));
-const safe = error => ['WEBHOOK', 'IDENTITY', 'ALREADY_BOUND', 'TOKEN', 'USERNAME', 'TRANSPORT'].includes(error?.message)
+const safe = error => ['WEBHOOK', 'IDENTITY', 'ALREADY_BOUND', 'TOKEN', 'USERNAME', 'TRANSPORT', 'CAPTCHA_MODE'].includes(error?.message)
   ? error.message : Number.isInteger(error?.code) ? 'TELEGRAM_' + error.code : 'LOCAL_ERROR';
 
 function locked() {
@@ -70,6 +76,7 @@ async function worker() {
   const standalone = command === 'standalone';
   if (!standalone && (!process.send || !locked())) throw new Error('LOCK');
   requireBot();
+  requireCaptcha();
   const data = { bot, pid: process.pid, since: Date.now(), lastPoll: null };
   let announced = false, stopping = false;
   const abort = new AbortController();
@@ -92,7 +99,7 @@ async function worker() {
     const token = (process.env.BOT_TOKEN || '').trim();
     if (!validToken(token)) throw new Error('TOKEN');
     const call = makeApi(token);
-    relay = openRelay(db, call, Date.now, bot);
+    relay = openRelay(db, call, Date.now, bot, { captchaMode, log: (...entries) => console.log(...entries) });
     let delayMs = 1000, verified = false, lastWritten = 0;
     while (!stopping) {
       let items;
@@ -145,7 +152,7 @@ async function main() {
     case 'status':
     case 'invite': {
       if (command === 'invite') requireBot();
-      const relay = openRelay(db, null, Date.now, validBot(bot) ? bot : 'telegrambot');
+      const relay = openRelay(db, null, Date.now, validBot(bot) ? bot : 'telegrambot', { captchaMode });
       try {
         if (command === 'status') return report({ ...info(), ...relay.status() });
         const code = relay.invite();

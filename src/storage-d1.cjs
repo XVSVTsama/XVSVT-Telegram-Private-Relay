@@ -29,6 +29,111 @@ function openD1Store(db) {
       );
       return (result.meta?.changes || 0) > 0;
     },
+    async getChallenge(guestId, now) {
+      const row = await first(
+        'SELECT answer, expires, attempts, verified_at, last_prompt_at ' +
+        'FROM verification_challenges WHERE guest=? AND expires>?', guestId, now);
+      return row ? {
+        answer: row.answer, expires: row.expires, attempts: row.attempts,
+        verifiedAt: row.verified_at, lastPromptAt: row.last_prompt_at,
+      } : null;
+    },
+    async saveChallenge(guestId, answer, expires) {
+      await run(
+        'INSERT INTO verification_challenges(guest,answer,expires,attempts,verified_at,last_prompt_at) ' +
+        'VALUES(?,?,?,0,NULL,NULL) ON CONFLICT(guest) DO UPDATE SET answer=excluded.answer, ' +
+        'expires=excluded.expires, attempts=0, verified_at=NULL, last_prompt_at=NULL',
+        guestId, answer, expires);
+    },
+    async createChallengeIfAbsent(guestId, answer, expires, now) {
+      return !!await first(
+        'INSERT INTO verification_challenges(guest,answer,expires,attempts,verified_at,last_prompt_at) ' +
+        'VALUES(?,?,?,0,NULL,NULL) ON CONFLICT(guest) DO UPDATE SET answer=excluded.answer, ' +
+        'expires=excluded.expires, attempts=0, verified_at=NULL, last_prompt_at=NULL ' +
+        'WHERE verification_challenges.expires<=? RETURNING guest',
+        guestId, answer, expires, now);
+    },
+    async claimChallengePrompt(guestId, now, cooldownMs) {
+      return !!await first(
+        'UPDATE verification_challenges SET last_prompt_at=? WHERE guest=? AND expires>? ' +
+        'AND verified_at IS NULL AND (last_prompt_at IS NULL OR last_prompt_at<=?) RETURNING guest',
+        now, guestId, now, now - cooldownMs);
+    },
+    async recordChallengeAttempt(guestId, now) {
+      const row = await first(
+        'UPDATE verification_challenges SET attempts=attempts+1 WHERE guest=? AND expires>? ' +
+        'AND verified_at IS NULL AND attempts<5 RETURNING attempts', guestId, now);
+      return row?.attempts ?? null;
+    },
+    async completeChallenge(guestId, now, verifiedExpires) {
+      const result = await run(
+        'UPDATE verification_challenges SET expires=?, verified_at=? WHERE guest=? AND expires>? ' +
+        'AND verified_at IS NULL AND attempts<5', verifiedExpires, now, guestId, now);
+      return (result.meta?.changes || 0) > 0;
+    },
+    async consumeVerified(guestId, now) {
+      const result = await run(
+        'DELETE FROM verification_challenges WHERE guest=? AND expires>? AND verified_at IS NOT NULL',
+        guestId, now);
+      return (result.meta?.changes || 0) > 0;
+    },
+    async isHumanVerified(guestId) {
+      return !!await first(
+        'SELECT 1 AS found FROM guests WHERE id=? AND human_verified_at IS NOT NULL', guestId);
+    },
+    async getTurnstileChallenge(guestId, now) {
+      const row = await first(
+        'SELECT challenge_hash,expires,verified_at,last_prompt_at ' +
+        'FROM turnstile_challenges WHERE guest=? AND expires>?', guestId, now);
+      return row ? {
+        challengeHash: row.challenge_hash, expires: row.expires,
+        verifiedAt: row.verified_at, lastPromptAt: row.last_prompt_at,
+      } : null;
+    },
+    async getTurnstileChallengeByHash(challengeHash, now) {
+      const row = await first(
+        'SELECT guest,challenge_hash,expires,verified_at,last_prompt_at ' +
+        'FROM turnstile_challenges WHERE challenge_hash=? AND expires>?', challengeHash, now);
+      return row ? {
+        guest: row.guest, challengeHash: row.challenge_hash, expires: row.expires,
+        verifiedAt: row.verified_at, lastPromptAt: row.last_prompt_at,
+      } : null;
+    },
+    async createTurnstileChallenge(guestId, challengeHash, expires, now, cooldownMs) {
+      return !!await first(
+        'INSERT INTO turnstile_challenges(guest,challenge_hash,expires,verified_at,last_prompt_at) ' +
+        'VALUES(?,?,?,NULL,?) ON CONFLICT(guest) DO UPDATE SET challenge_hash=excluded.challenge_hash,' +
+        'expires=excluded.expires,verified_at=NULL,last_prompt_at=excluded.last_prompt_at ' +
+        'WHERE turnstile_challenges.expires<=? OR (turnstile_challenges.verified_at IS NULL AND ' +
+        '(turnstile_challenges.last_prompt_at IS NULL OR turnstile_challenges.last_prompt_at<=?)) ' +
+        'RETURNING guest',
+        guestId, challengeHash, expires, now, now, now - cooldownMs);
+    },
+    async completeTurnstileChallenge(challengeHash, now) {
+      const result = await run(
+        'UPDATE turnstile_challenges SET verified_at=? WHERE challenge_hash=? AND expires>? ' +
+        'AND verified_at IS NULL', now, challengeHash, now);
+      return (result.meta?.changes || 0) > 0;
+    },
+    async consumeTurnstilePass(guestId, name, username, now) {
+      const results = await db.batch([
+        db.prepare(
+          'INSERT INTO guests(id,name,username,last_seen,last_message,human_verified_at) ' +
+          'SELECT ?,?,?,?,NULL,? WHERE EXISTS(SELECT 1 FROM turnstile_challenges ' +
+          'WHERE guest=? AND expires>? AND verified_at IS NOT NULL) ' +
+          'ON CONFLICT(id) DO UPDATE SET name=excluded.name,username=excluded.username,' +
+          'last_seen=excluded.last_seen,' +
+          'human_verified_at=COALESCE(guests.human_verified_at,excluded.human_verified_at)',
+        ).bind(guestId, name, username, now, now, guestId, now),
+        db.prepare(
+          'DELETE FROM turnstile_challenges WHERE guest=? AND expires>? AND verified_at IS NOT NULL',
+        ).bind(guestId, now),
+      ]);
+      return (results[0]?.meta?.changes ?? results[0]?.changes ?? 0) > 0;
+    },
+    async isBlocked(id) {
+      return !!await first('SELECT 1 AS found FROM blocked WHERE guest=?', id);
+    },
     async block(id) {
       await db.batch([
         db.prepare('INSERT OR IGNORE INTO blocked VALUES(?)').bind(id),
@@ -70,11 +175,12 @@ function openD1Store(db) {
         guest, cutoff,
       );
     },
-    async cleanup(cutoff) {
+    async cleanup(cutoff, now = Date.now()) {
       await db.batch([
         db.prepare('DELETE FROM links WHERE created<=?').bind(cutoff),
         db.prepare('DELETE FROM guests WHERE last_seen<=?').bind(cutoff),
         db.prepare('DELETE FROM processed_updates WHERE created<=?').bind(cutoff),
+        db.prepare('DELETE FROM turnstile_challenges WHERE expires<=?').bind(now),
         db.prepare(
           'UPDATE state SET active_guest=NULL WHERE active_guest IS NOT NULL AND (' +
           'NOT EXISTS (SELECT 1 FROM guests WHERE guests.id=state.active_guest AND guests.last_seen>?) ' +
