@@ -4,7 +4,7 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { openRelay } = require('./relay.cjs');
-const { makeApi, checkBot } = require('./telegram.cjs');
+const { makeApi, checkBot, validToken } = require('./telegram.cjs');
 
 process.umask(0o077);
 const dir = path.resolve(process.env.RELAY_DATA_DIR || path.join(__dirname, '..', 'var'));
@@ -14,7 +14,6 @@ const lock = file('instance.lock');
 const health = file('status.json');
 const command = process.argv[2];
 const bot = (process.env.BOT_USERNAME || '').trim().replace(/^@/, '').toLowerCase();
-const validToken = token => /^\d{7,12}:[\w-]{35}$/.test(token);
 const validBot = username => /^[a-z0-9_]{5,32}$/.test(username);
 function requireBot() { if (!validBot(bot)) throw new Error('USERNAME'); }
 function requireConfiguration() {
@@ -121,7 +120,7 @@ async function worker() {
         write('online');
         lastWritten = data.lastPoll;
       }
-      relay.cleanup();
+      await relay.cleanup();
       for (const update of items) {
         if (stopping) break;
         await relay.handle(update);

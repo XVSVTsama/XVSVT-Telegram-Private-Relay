@@ -58,7 +58,6 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
   }
 
   async function keyboardFor(selected) {
-    if (selected === undefined) selected = (await store.getState()).active_guest || null;
     const rows = await store.listGuests(now() - TTL);
     const keyboard = rows.map(row => {
       const suffix = (row.username ? ' @' + row.username : '') + '（' + row.id + '）';
@@ -79,10 +78,11 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
   }
 
   async function cleanup(force = false) {
-    if (force || now() >= nextPurge) {
-      await store.cleanup(now() - TTL);
-      nextPurge = now() + HOUR;
-    }
+    const at = now();
+    if (!force && at < nextPurge) return;
+    // Claim the slot before awaiting so overlapping callers cannot purge twice.
+    nextPurge = at + HOUR;
+    await store.cleanup(at - TTL);
   }
 
   async function tell(id, text, replyMarkup) {
@@ -93,7 +93,7 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
     }
   }
 
-  async function deliver(m, owner) {
+  async function deliver(m, owner, state) {
     if (m.chat?.type !== 'private' || !Number.isSafeInteger(m.from?.id) || m.from.id <= 0 ||
         m.from.id !== m.chat.id || m.from.is_bot || !Number.isSafeInteger(m.message_id)) return;
     const id = m.chat.id;
@@ -110,25 +110,25 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
     }
 
     const admin = id === owner;
-    if (!admin) await store.saveGuest(id, guestName(m.from), guestUsername(m.from), now());
-    if (!admin && await store.isBlocked(id)) return;
+    const selected = state.active_guest || null;
+    // saveGuest reports false for a blocked guest without writing anything.
+    if (!admin && !await store.saveGuest(id, guestName(m.from), guestUsername(m.from), now())) return;
     const command = text.match(/^\/(start|help)(?:@([a-zA-Z0-9_]+))?(?:\s|$)/i);
     if (command && (!command[2] || command[2].toLowerCase() === botUsername)) {
-      await tell(id, admin ? adminHelp : guestHelp, admin ? await keyboardFor() : undefined);
+      await tell(id, admin ? adminHelp : guestHelp, admin ? await keyboardFor(selected) : undefined);
       return;
     }
 
     if (admin) {
       const chosen = buttonGuest(text);
       if (chosen && Number.isSafeInteger(Number(chosen)) &&
-          await store.knownGuest(Number(chosen), now() - TTL) &&
-          !await store.isBlocked(Number(chosen))) {
+          await store.knownGuest(Number(chosen), now() - TTL)) {
         await store.setActive(Number(chosen));
         await tell(id, '已切换到访客 ' + chosen + '。之后直接发送的文字会发给该访客。', await keyboardFor(Number(chosen)));
         return;
       }
       if (/^(?:沟通|切换)：/.test(text)) {
-        await tell(id, '该访客按钮已失效或不可用，请刷新用户列表后重新选择。', await keyboardFor());
+        await tell(id, '该访客按钮已失效或不可用，请刷新用户列表后重新选择。', await keyboardFor(selected));
         return;
       }
       if (text === '取消当前用户') {
@@ -137,7 +137,7 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
         return;
       }
       if (text === '刷新用户列表') {
-        await tell(id, '用户列表已刷新。', await keyboardFor());
+        await tell(id, '用户列表已刷新。', await keyboardFor(selected));
         return;
       }
     }
@@ -155,24 +155,21 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
       const byId = text.match(/^\/unblock\s+(\d{1,16})$/);
       if (byId && Number.isSafeInteger(Number(byId[1]))) {
         const changed = await store.unblock(Number(byId[1]));
-        await tell(id, changed ? '已解除屏蔽。' : '该 ID 未被屏蔽。', await keyboardFor());
+        await tell(id, changed ? '已解除屏蔽。' : '该 ID 未被屏蔽。', await keyboardFor(selected));
         return;
       }
       const hasQuote = Boolean(m.reply_to_message);
       target = hasQuote ? await store.findRoute(m.reply_to_message.message_id, now() - TTL) : null;
       if (hasQuote && !target) {
-        await tell(id, '引用消息已过期或无法识别，请重新选择访客或引用有效来信。', await keyboardFor());
+        await tell(id, '引用消息已过期或无法识别，请重新选择访客或引用有效来信。', await keyboardFor(selected));
         return;
       }
-      if (!target) {
-        const selected = (await store.getState()).active_guest;
-        const recent = selected ? await store.guestState(selected, now() - TTL) : null;
-        if (recent?.last_message && !await store.isBlocked(selected)) {
-          target = { guest: selected, original: recent.last_message };
-        }
+      if (!target && selected) {
+        const recent = await store.guestState(selected, now() - TTL);
+        if (recent?.last_message) target = { guest: selected, original: recent.last_message };
       }
       if (!target) {
-        await tell(id, '未发送。请引用来信，或先从回复键盘选择访客。', await keyboardFor());
+        await tell(id, '未发送。请引用来信，或先从回复键盘选择访客。', await keyboardFor(selected));
         return;
       }
       if (text === '/block' || text === '/unblock') {
@@ -186,7 +183,7 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
         );
         return;
       }
-      if (await store.isBlocked(target.guest)) {
+      if (target.blocked) {
         await tell(id, '未发送。该访客已屏蔽，引用来信发送 /unblock 可解除。');
         return;
       }
@@ -198,7 +195,7 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
         ? await store.findReverse(id, quoted, now() - TTL)
         : await store.latestRef(id, now() - TTL);
       if (context) args.reply_parameters = { message_id: context.ref, allow_sending_without_reply: true };
-      args.reply_markup = await keyboardFor();
+      args.reply_markup = await keyboardFor(selected);
     }
 
     let copied;
@@ -212,25 +209,36 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
       return;
     }
     if (copied?.message_id > 0) {
-      if (admin) {
-        await store.setActive(target.guest);
-        await store.touchGuestMessage(copied.message_id, target.guest);
-      } else {
-        await store.touchGuestMessage(m.message_id, id);
-      }
-      return admin ? [m.message_id, target.guest, copied.message_id] : [copied.message_id, id, m.message_id];
+      // Link, active guest, and last-message updates commit with the update
+      // claim in one store batch instead of three separate round trips.
+      return admin
+        ? { mapping: [m.message_id, target.guest, copied.message_id], active: target.guest, touch: [copied.message_id, target.guest] }
+        : { mapping: [copied.message_id, id, m.message_id], touch: [m.message_id, id] };
     }
     await tell(id, '暂时无法确认送达，请稍后核对。');
   }
 
   async function handle(update) {
     if (!Number.isSafeInteger(update?.update_id)) return;
-    const state = await store.getState();
-    if (await store.isDuplicate(update.update_id, state)) return;
-    await cleanup();
-    let mapping;
-    if (update.message) mapping = await deliver(update.message, ownerId ?? state.owner);
-    await store.commitUpdate(update.update_id, mapping, now());
+    // beginUpdate claims the update before delivery (D1) or checks the
+    // polling offset (Node), and returns the state either way.
+    const state = await store.beginUpdate(update.update_id, now());
+    if (!state) return;
+    let delivered = false;
+    try {
+      await cleanup();
+      const result = update.message
+        ? await deliver(update.message, ownerId ?? state.owner, state)
+        : undefined;
+      delivered = true;
+      await store.commitUpdate(update.update_id, result, now());
+    } catch (error) {
+      // Release the claim only when delivery did not complete, so a retry
+      // can redeliver. If delivery completed but committing failed, keeping
+      // the claim makes the retry a no-op instead of a duplicate message.
+      if (!delivered) await store.releaseUpdate(update.update_id).catch(() => {});
+      throw error;
+    }
   }
 
   return { handle, invite, status, cleanup };

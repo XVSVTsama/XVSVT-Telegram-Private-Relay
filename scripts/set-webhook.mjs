@@ -2,12 +2,14 @@
 // Register or remove the Telegram webhook without putting secrets in argv.
 // Set BOT_TOKEN, WEBHOOK_URL and WEBHOOK_SECRET in the environment, then run
 // this script. Pass --delete (with BOT_TOKEN set) to remove the webhook.
+import { createRequire } from 'node:module';
+const { validToken } = createRequire(import.meta.url)('../src/telegram.cjs');
 const token = (process.env.BOT_TOKEN || '').trim();
 const secret = (process.env.WEBHOOK_SECRET || '').trim();
 const url = (process.env.WEBHOOK_URL || '').trim();
 const remove = process.argv.includes('--delete');
 
-if (!/^\d{7,12}:[\w-]{35}$/.test(token)) {
+if (!validToken(token)) {
   console.error('BOT_TOKEN is missing or malformed.');
   process.exit(2);
 }

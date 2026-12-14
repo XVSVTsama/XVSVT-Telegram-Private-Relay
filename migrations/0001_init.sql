@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS links (
   UNIQUE(guest, original)
 );
 CREATE INDEX IF NOT EXISTS links_date ON links(created);
-CREATE INDEX IF NOT EXISTS links_guest ON links(guest);
+CREATE INDEX IF NOT EXISTS links_guest_created ON links(guest, created DESC, ref DESC);
+CREATE INDEX IF NOT EXISTS guests_last_seen ON guests(last_seen DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS blocked (
   guest INTEGER PRIMARY KEY

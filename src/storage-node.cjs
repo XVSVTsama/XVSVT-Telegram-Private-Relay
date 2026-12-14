@@ -12,9 +12,11 @@ function openNodeStore(file) {
     'CREATE INDEX IF NOT EXISTS routes_date ON routes(created);' +
     'CREATE TABLE IF NOT EXISTS links (ref INTEGER NOT NULL UNIQUE, guest INTEGER NOT NULL, original INTEGER NOT NULL, created INTEGER NOT NULL, UNIQUE(guest,original));' +
     'CREATE INDEX IF NOT EXISTS links_date ON links(created);' +
-    'CREATE INDEX IF NOT EXISTS links_guest ON links(guest);' +
+    'CREATE INDEX IF NOT EXISTS links_guest_created ON links(guest, created DESC, ref DESC);' +
+    'DROP INDEX IF EXISTS links_guest;' +
     'CREATE TABLE IF NOT EXISTS blocked (guest INTEGER PRIMARY KEY);' +
-    'CREATE TABLE IF NOT EXISTS guests (id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT, last_seen INTEGER NOT NULL, last_message INTEGER);',
+    'CREATE TABLE IF NOT EXISTS guests (id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT, last_seen INTEGER NOT NULL, last_message INTEGER);' +
+    'CREATE INDEX IF NOT EXISTS guests_last_seen ON guests(last_seen DESC, id DESC);',
   );
   const guestColumns = db.prepare('PRAGMA table_info(guests)').all();
   if (!guestColumns.some(column => column.name === 'last_message')) {
@@ -24,10 +26,14 @@ function openNodeStore(file) {
   if (!stateColumns.some(column => column.name === 'active_guest')) {
     db.exec('ALTER TABLE state ADD COLUMN active_guest INTEGER');
   }
-  db.exec(
-    "INSERT OR IGNORE INTO guests(id,name,last_seen) SELECT guest,'访客 ' || guest,MAX(created) " +
-    'FROM (SELECT guest,created FROM routes UNION ALL SELECT guest,created FROM links) GROUP BY guest',
-  );
+  // Legacy backfill only while pre-links routes remain; scanning every link
+  // on each startup would also resurrect guests already expired by last_seen.
+  if (db.prepare('SELECT 1 FROM routes LIMIT 1').get()) {
+    db.exec(
+      "INSERT OR IGNORE INTO guests(id,name,last_seen) SELECT guest,'访客 ' || guest,MAX(created) " +
+      'FROM (SELECT guest,created FROM routes UNION ALL SELECT guest,created FROM links) GROUP BY guest',
+    );
+  }
 
   const sql = query => db.prepare(query);
   const statements = {
@@ -36,22 +42,21 @@ function openNodeStore(file) {
     advance: sql('UPDATE state SET offset=? WHERE id=1'),
     createInvite: sql('UPDATE state SET invite=?, expires=? WHERE id=1 AND owner IS NULL'),
     claim: sql('UPDATE state SET owner=?, invite=NULL, expires=NULL WHERE id=1 AND owner IS NULL AND invite=? AND expires>?'),
-    legacy: sql('SELECT guest, original FROM routes WHERE ref=? AND created>?'),
-    route: sql('SELECT guest, original FROM links WHERE ref=? AND created>?'),
+    legacy: sql('SELECT guest, original, EXISTS(SELECT 1 FROM blocked WHERE guest=routes.guest) AS blocked FROM routes WHERE ref=? AND created>?'),
+    route: sql('SELECT guest, original, EXISTS(SELECT 1 FROM blocked WHERE guest=links.guest) AS blocked FROM links WHERE ref=? AND created>?'),
     reverse: sql('SELECT ref FROM links WHERE guest=? AND original=? AND created>?'),
     latest: sql('SELECT ref FROM (SELECT ref,created FROM links WHERE guest=? AND created>? UNION ALL SELECT ref,created FROM routes WHERE guest=? AND created>?) ORDER BY created DESC, ref DESC LIMIT 1'),
-    knownGuest: sql('SELECT 1 AS found FROM guests WHERE id=? AND last_seen>?'),
-    guests: sql('SELECT id,name,username FROM guests WHERE last_seen>? AND id NOT IN (SELECT guest FROM blocked) ORDER BY last_seen DESC,id DESC LIMIT 8'),
-    guestState: sql('SELECT last_message FROM guests WHERE id=? AND last_seen>?'),
-    saveGuest: sql('INSERT INTO guests(id,name,username,last_seen,last_message) VALUES(?,?,?,?,NULL) ON CONFLICT(id) DO UPDATE SET name=excluded.name, username=excluded.username, last_seen=excluded.last_seen'),
+    knownGuest: sql('SELECT 1 AS found FROM guests WHERE id=? AND last_seen>? AND NOT EXISTS (SELECT 1 FROM blocked WHERE guest=guests.id)'),
+    guests: sql('SELECT id,name,username FROM guests WHERE last_seen>? AND NOT EXISTS (SELECT 1 FROM blocked WHERE guest=guests.id) ORDER BY last_seen DESC,id DESC LIMIT 8'),
+    guestState: sql('SELECT last_message FROM guests WHERE id=? AND last_seen>? AND NOT EXISTS (SELECT 1 FROM blocked WHERE guest=guests.id)'),
+    saveGuest: sql('INSERT INTO guests(id,name,username,last_seen,last_message) SELECT ?,?,?,?,NULL WHERE NOT EXISTS (SELECT 1 FROM blocked WHERE guest=?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, username=excluded.username, last_seen=excluded.last_seen'),
     touchGuestMessage: sql('UPDATE guests SET last_message=? WHERE id=?'),
     saveLink: sql('INSERT OR REPLACE INTO links (ref,guest,original,created) VALUES (?,?,?,?)'),
     purgeRoutes: sql('DELETE FROM routes WHERE created<=?'),
     purgeLinks: sql('DELETE FROM links WHERE created<=?'),
     purgeGuests: sql('DELETE FROM guests WHERE last_seen<=?'),
-    clearStaleActive: sql('UPDATE state SET active_guest=NULL WHERE active_guest IS NOT NULL AND NOT EXISTS (SELECT 1 FROM guests WHERE guests.id=state.active_guest AND guests.last_seen>?)'),
-    clearBlockedActive: sql('UPDATE state SET active_guest=NULL WHERE active_guest IN (SELECT guest FROM blocked)'),
-    banned: sql('SELECT 1 AS found FROM blocked WHERE guest=?'),
+    clearStaleActive: sql('UPDATE state SET active_guest=NULL WHERE active_guest IS NOT NULL AND (NOT EXISTS (SELECT 1 FROM guests WHERE guests.id=state.active_guest AND guests.last_seen>?) OR EXISTS (SELECT 1 FROM blocked WHERE guest=state.active_guest))'),
+    clearBlockedActive: sql('UPDATE state SET active_guest=NULL WHERE active_guest=?'),
     block: sql('INSERT OR IGNORE INTO blocked VALUES(?)'),
     unblock: sql('DELETE FROM blocked WHERE guest=?'),
   };
@@ -63,11 +68,10 @@ function openNodeStore(file) {
     createInviteSync(digest, expires) { return statements.createInvite.run(digest, expires).changes > 0; },
     async claimInvite(id, digest, now) { return statements.claim.run(id, digest, now).changes > 0; },
     async setActive(id) { statements.setActive.run(id); },
-    async saveGuest(id, name, username, now) { statements.saveGuest.run(id, name, username, now); },
-    async isBlocked(id) { return !!statements.banned.get(id); },
+    async saveGuest(id, name, username, now) { return statements.saveGuest.run(id, name, username, now, id).changes > 0; },
     async block(id) {
       statements.block.run(id);
-      statements.clearBlockedActive.run();
+      statements.clearBlockedActive.run(id);
     },
     async unblock(id) { return statements.unblock.run(id).changes; },
     async knownGuest(id, cutoff) { return !!statements.knownGuest.get(id, cutoff); },
@@ -78,19 +82,25 @@ function openNodeStore(file) {
     },
     async findReverse(guest, original, cutoff) { return statements.reverse.get(guest, original, cutoff) || null; },
     async latestRef(guest, cutoff) { return statements.latest.get(guest, cutoff, guest, cutoff) || null; },
-    async touchGuestMessage(messageId, guest) { statements.touchGuestMessage.run(messageId, guest); },
     async cleanup(cutoff) {
       statements.purgeRoutes.run(cutoff);
       statements.purgeLinks.run(cutoff);
       statements.purgeGuests.run(cutoff);
       statements.clearStaleActive.run(cutoff);
-      statements.clearBlockedActive.run();
     },
-    async isDuplicate(updateId, state) { return updateId < state.offset; },
-    async commitUpdate(updateId, mapping, now) {
+    // Polling redelivery is governed by the offset, so claiming is just the
+    // duplicate check; the offset advances only in commitUpdate.
+    async beginUpdate(updateId) {
+      const state = statements.state.get();
+      return updateId < state.offset ? null : state;
+    },
+    async releaseUpdate() {},
+    async commitUpdate(updateId, result, now) {
       db.exec('BEGIN IMMEDIATE');
       try {
-        if (mapping) statements.saveLink.run(...mapping, now);
+        if (result?.mapping) statements.saveLink.run(...result.mapping, now);
+        if (result && 'active' in result) statements.setActive.run(result.active);
+        if (result?.touch) statements.touchGuestMessage.run(...result.touch);
         statements.advance.run(updateId + 1);
         db.exec('COMMIT');
       } catch (error) {

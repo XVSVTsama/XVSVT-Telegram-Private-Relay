@@ -8,6 +8,8 @@ class TelegramError extends Error {
   }
 }
 
+const validToken = token => /^\d{7,12}:[\w-]{35}$/.test(token || '');
+
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function requestSignal(timeoutMs, signal) {
@@ -71,4 +73,4 @@ async function checkBot(call, expectedId, expectedUsername) {
   if (info?.url !== '') throw new Error('WEBHOOK');
 }
 
-module.exports = { makeApi, checkBot, TelegramError };
+module.exports = { makeApi, checkBot, TelegramError, validToken };

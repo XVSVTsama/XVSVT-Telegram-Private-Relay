@@ -2,11 +2,10 @@ import core from './core.cjs';
 import d1Store from './storage-d1.cjs';
 import telegram from './telegram.cjs';
 
-const { createRelay } = core;
+const { createRelay, TTL } = core;
 const { openD1Store } = d1Store;
-const { makeApi } = telegram;
+const { makeApi, validToken } = telegram;
 
-const validToken = token => /^\d{7,12}:[\w-]{35}$/.test(token || '');
 const validSecret = secret => /^[A-Za-z0-9_-]{16,256}$/.test(secret || '');
 
 function sameSecret(actual, expected) {
@@ -25,17 +24,25 @@ function configuration(env) {
   return { ownerId, botUsername: env.BOT_USERNAME || '' };
 }
 
-function relayFor(env, makeCall) {
-  const { ownerId, botUsername } = configuration(env);
-  return createRelay({
-    store: openD1Store(env.DB),
-    call: makeCall(env.BOT_TOKEN),
-    botUsername,
-    ownerId,
-  });
-}
-
 export function makeWorker({ makeCall = token => makeApi(token) } = {}) {
+  // Reuse one relay per isolate while the bindings it was built from stay
+  // the same. Recreating it per request also reset the hourly cleanup gate,
+  // so retention cleanup ran on every webhook.
+  let cached = null;
+  function relayFor(env) {
+    const key = [env.DB, env.BOT_TOKEN, env.OWNER_ID, env.BOT_USERNAME];
+    if (cached && cached.key.every((value, index) => value === key[index])) return cached.relay;
+    const { ownerId, botUsername } = configuration(env);
+    const relay = createRelay({
+      store: openD1Store(env.DB),
+      call: makeCall(env.BOT_TOKEN),
+      botUsername,
+      ownerId,
+    });
+    cached = { key, relay };
+    return relay;
+  }
+
   return {
     async fetch(request, env) {
       const url = new URL(request.url);
@@ -49,6 +56,13 @@ export function makeWorker({ makeCall = token => makeApi(token) } = {}) {
           !sameSecret(request.headers.get('x-telegram-bot-api-secret-token'), env.WEBHOOK_SECRET)) {
         return new Response('unauthorized\n', { status: 401 });
       }
+      let relay;
+      try {
+        relay = relayFor(env);
+      } catch (error) {
+        console.error('relay failed', error?.message || 'LOCAL_ERROR');
+        return new Response('error\n', { status: 500 });
+      }
       let update;
       try {
         update = await request.json();
@@ -56,7 +70,7 @@ export function makeWorker({ makeCall = token => makeApi(token) } = {}) {
         return new Response('bad request\n', { status: 400 });
       }
       try {
-        await relayFor(env, makeCall).handle(update);
+        await relay.handle(update);
         return new Response('ok\n');
       } catch (error) {
         // Only a coarse code is logged: never the token, update, or message.
@@ -66,7 +80,10 @@ export function makeWorker({ makeCall = token => makeApi(token) } = {}) {
     },
 
     async scheduled(_controller, env) {
-      await relayFor(env, makeCall).cleanup(true);
+      // Retention cleanup needs only the database; a broken bot token or
+      // owner setting must not stop expired data from being deleted.
+      if (!env.DB) throw new Error('CONFIG');
+      await openD1Store(env.DB).cleanup(Date.now() - TTL);
     },
   };
 }
