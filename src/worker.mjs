@@ -196,6 +196,7 @@ export function makeWorker({
             secret: env.TURNSTILE_SECRET,
             expectedHostname: config.expectedHostname,
             expectedCdata: challengeHash,
+            log: (...entries) => logger.warn?.(...entries),
           });
         } catch {
           return jsonResponse({ ok: false, message: '验证服务暂时不可用，请稍后重试。' }, 503);

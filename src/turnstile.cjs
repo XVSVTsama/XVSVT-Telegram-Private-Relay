@@ -33,9 +33,13 @@ async function verifyTurnstileToken({
   secret,
   expectedHostname,
   expectedCdata,
-  fetchImpl = globalThis.fetch
+  fetchImpl = globalThis.fetch,
+  log = () => {}
 }) {
-  if (typeof token !== "string" || token.length < 1 || token.length > 2048 || typeof secret !== "string" || !secret || typeof expectedHostname !== "string" || typeof expectedCdata !== "string" || typeof fetchImpl !== "function") return false;
+  if (typeof token !== "string" || token.length < 1 || token.length > 2048 || typeof secret !== "string" || !secret || typeof expectedHostname !== "string" || typeof expectedCdata !== "string" || typeof fetchImpl !== "function") {
+    log("turnstile verify failed", "invalid_input");
+    return false;
+  }
   let response;
   try {
     response = await fetchImpl(SITEVERIFY_URL, {
@@ -45,16 +49,37 @@ async function verifyTurnstileToken({
       redirect: "error"
     });
   } catch {
+    log("turnstile verify failed", "fetch_failed");
     return false;
   }
-  if (!response?.ok) return false;
+  if (!response?.ok) {
+    log("turnstile verify failed", `http_${response?.status ?? "unknown"}`);
+    return false;
+  }
   let result;
   try {
     result = await response.json();
   } catch {
+    log("turnstile verify failed", "bad_json");
     return false;
   }
-  return result?.success === true && result.hostname === expectedHostname && result.action === TURNSTILE_ACTION && result.cdata === expectedCdata;
+  if (result?.success !== true) {
+    const codes = Array.isArray(result?.["error-codes"])
+      ? result["error-codes"].filter((code) => typeof code === "string").slice(0, 8)
+      : [];
+    log("turnstile verify failed", "siteverify_rejected", codes.join(",") || "no_error_codes");
+    return false;
+  }
+  const mismatched = [];
+  if (result.hostname !== expectedHostname) mismatched.push("hostname");
+  if (result.action !== TURNSTILE_ACTION) mismatched.push("action");
+  if (result.cdata !== expectedCdata) mismatched.push("cdata");
+  if (mismatched.length) {
+    log("turnstile verify failed", "field_mismatch", mismatched.join(","));
+    return false;
+  }
+  log("turnstile verify ok");
+  return true;
 }
 
 function createVerificationPage(sitekey) {

@@ -252,3 +252,33 @@ test('turnstile verification gates new guests until completed in the browser', a
   assert.ok(ctx.env.DB.raw.prepare('SELECT last_seen FROM guests WHERE id=?')
     .get(guest).last_seen > row.last_seen);
 });
+
+test('turnstile verify logs the failure reason without token or secret', async () => {
+  const { verifyTurnstileToken } = require('../src/turnstile.cjs');
+  const base = {
+    token: 'turnstile-token-value',
+    secret: 'turnstile-secret-value',
+    expectedHostname: 'relay.example.com',
+    expectedCdata: 'a'.repeat(64),
+  };
+  const cases = [
+    [{ success: false, 'error-codes': ['invalid-input-secret'] }, 'siteverify_rejected', 'invalid-input-secret'],
+    [{ success: true, hostname: 'other.example.com', action: 'guest_verify', cdata: base.expectedCdata }, 'field_mismatch', 'hostname'],
+    [{ success: true, hostname: base.expectedHostname, action: 'guest_verify', cdata: 'b'.repeat(64) }, 'field_mismatch', 'cdata'],
+  ];
+  for (const [result, reason, detail] of cases) {
+    const entries = [];
+    const valid = await verifyTurnstileToken({
+      ...base,
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => result }),
+      log: (...args) => entries.push(args.join(' ')),
+    });
+    assert.equal(valid, false);
+    assert.equal(entries.length, 1);
+    assert.ok(entries[0].includes(reason), entries[0]);
+    assert.ok(entries[0].includes(detail), entries[0]);
+    assert.ok(!entries[0].includes(base.token));
+    assert.ok(!entries[0].includes(base.secret));
+    assert.ok(!entries[0].includes(base.expectedCdata));
+  }
+});
