@@ -11,7 +11,7 @@ const content = ['text', 'photo', 'video', 'animation', 'audio', 'document', 'vo
   'video_note', 'sticker', 'location', 'venue', 'contact', 'dice', 'poll'];
 const adminHelp = '你是管理员。可引用来信回复，也可用回复键盘切换访客后直接发送。引用来信发送 /block 屏蔽，/unblock 解除。发送 /list 显示用户列表。回复关联保留 30 天。';
 const guestHelp = '直接发消息即可联系管理员，回复会送到这里。管理员能看到你的昵称和 Telegram ID。支持文字、Emoji、照片、视频、GIF、语音、音频、文件、贴纸、视频留言、位置、联系人、骰子和投票。';
-const guestVerified = '验证成功。' + guestHelp + '请重新发送刚才的内容，消息才会转交给管理员。';
+const guestVerified = '验证成功。' + guestHelp + '验证前发送的内容不会转交，如已发送请重新发送。';
 const ownerHelp = [
   '管理员命令',
   '',
@@ -269,7 +269,7 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
             if (Number(text) === challenge.answer) {
               const verifiedAt = now();
               if (await store.completeChallenge(id, verifiedAt, verifiedAt + HOUR)) {
-                await tell(id, '验证通过。请重新发送刚才的内容，消息才会转交给管理员。');
+                await tell(id, '验证通过。现在发送消息即可联系管理员。验证前发送的内容不会转交，如已发送请重新发送。');
               }
               return;
             }

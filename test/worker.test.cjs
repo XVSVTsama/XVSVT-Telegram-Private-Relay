@@ -243,7 +243,7 @@ test('turnstile verification gates new guests until completed in the browser', a
   assert.equal(notice.method, 'sendMessage');
   assert.equal(notice.chat_id, guest);
   assert.match(notice.text, /^验证成功。/);
-  assert.match(notice.text, /请重新发送刚才的内容/);
+  assert.match(notice.text, /如已发送请重新发送/);
   assert.deepEqual(ctx.calls.at(-1), { method: 'deleteMessage', chat_id: guest, message_id: 901 });
 
   await ctx.post(ctx.message(guest, 'hello again'));
