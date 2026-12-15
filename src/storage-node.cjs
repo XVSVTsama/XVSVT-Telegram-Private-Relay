@@ -15,6 +15,7 @@ function openNodeStore(file) {
     'CREATE INDEX IF NOT EXISTS links_guest_created ON links(guest, created DESC, ref DESC);' +
     'DROP INDEX IF EXISTS links_guest;' +
     'CREATE TABLE IF NOT EXISTS blocked (guest INTEGER PRIMARY KEY);' +
+    'CREATE TABLE IF NOT EXISTS allowlist (guest INTEGER PRIMARY KEY, created INTEGER NOT NULL);' +
     'CREATE TABLE IF NOT EXISTS guests (id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT, last_seen INTEGER NOT NULL, last_message INTEGER);' +
     'CREATE INDEX IF NOT EXISTS guests_last_seen ON guests(last_seen DESC, id DESC);' +
     'CREATE TABLE IF NOT EXISTS verification_challenges (guest INTEGER PRIMARY KEY, answer INTEGER NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, verified_at INTEGER, last_prompt_at INTEGER);' +
@@ -38,6 +39,9 @@ function openNodeStore(file) {
   if (!stateColumns.some(column => column.name === 'active_guest')) {
     db.exec('ALTER TABLE state ADD COLUMN active_guest INTEGER');
   }
+  if (!stateColumns.some(column => column.name === 'verify_ttl_days')) {
+    db.exec('ALTER TABLE state ADD COLUMN verify_ttl_days INTEGER');
+  }
   // Legacy backfill only while pre-links routes remain; scanning every link
   // on each startup would also resurrect guests already expired by last_seen.
   if (db.prepare('SELECT 1 FROM routes LIMIT 1').get()) {
@@ -49,7 +53,7 @@ function openNodeStore(file) {
 
   const sql = query => db.prepare(query);
   const statements = {
-    state: sql('SELECT owner, offset, expires, active_guest FROM state WHERE id=1'),
+    state: sql('SELECT owner, offset, expires, active_guest, verify_ttl_days FROM state WHERE id=1'),
     setActive: sql('UPDATE state SET active_guest=? WHERE id=1'),
     advance: sql('UPDATE state SET offset=? WHERE id=1'),
     createInvite: sql('UPDATE state SET invite=?, expires=? WHERE id=1 AND owner IS NULL'),
@@ -81,7 +85,16 @@ function openNodeStore(file) {
     recordAttempt: sql('UPDATE verification_challenges SET attempts=attempts+1 WHERE guest=? AND expires>? AND verified_at IS NULL AND attempts<5 RETURNING attempts'),
     completeChallenge: sql('UPDATE verification_challenges SET expires=?, verified_at=? WHERE guest=? AND expires>? AND verified_at IS NULL AND attempts<5'),
     consumeVerified: sql('DELETE FROM verification_challenges WHERE guest=? AND expires>? AND verified_at IS NOT NULL'),
-    humanVerified: sql('SELECT 1 AS found FROM guests WHERE id=? AND human_verified_at IS NOT NULL'),
+    guestGate: sql('SELECT EXISTS(SELECT 1 FROM blocked WHERE guest=?) AS blocked, EXISTS(SELECT 1 FROM allowlist WHERE guest=?) AS allowed, EXISTS(SELECT 1 FROM guests WHERE id=? AND human_verified_at>?) AS verified'),
+    allowed: sql('SELECT 1 AS found FROM allowlist WHERE guest=?'),
+    allow: sql('INSERT OR IGNORE INTO allowlist VALUES(?,?)'),
+    unallow: sql('DELETE FROM allowlist WHERE guest=?'),
+    listAllowed: sql('SELECT allowlist.guest AS id, guests.name, guests.username FROM allowlist LEFT JOIN guests ON guests.id=allowlist.guest ORDER BY allowlist.created, allowlist.guest'),
+    listBlocked: sql('SELECT blocked.guest AS id, guests.name, guests.username FROM blocked LEFT JOIN guests ON guests.id=blocked.guest ORDER BY blocked.guest'),
+    setVerifyTtl: sql('UPDATE state SET verify_ttl_days=? WHERE id=1'),
+    unverifyGuest: sql('UPDATE guests SET human_verified_at=NULL WHERE id=? AND human_verified_at IS NOT NULL'),
+    unverifyChallenge: sql('DELETE FROM turnstile_challenges WHERE guest=?'),
+    guestInfo: sql('SELECT guests.name, guests.username, guests.last_seen, guests.human_verified_at, EXISTS(SELECT 1 FROM blocked WHERE guest=?) AS blocked, EXISTS(SELECT 1 FROM allowlist WHERE guest=?) AS allowed FROM (SELECT ? AS id) LEFT JOIN guests ON guests.id=?'),
     getTurnstile: sql('SELECT challenge_hash,expires,verified_at,last_prompt_at,prompt_message_id FROM turnstile_challenges WHERE guest=? AND expires>?'),
     getTurnstileByHash: sql('SELECT guest,challenge_hash,expires,verified_at,last_prompt_at,prompt_message_id FROM turnstile_challenges WHERE challenge_hash=? AND expires>?'),
     createTurnstile: sql('INSERT INTO turnstile_challenges(guest,challenge_hash,expires,verified_at,last_prompt_at) VALUES(?,?,?,NULL,?) ON CONFLICT(guest) DO UPDATE SET challenge_hash=excluded.challenge_hash,expires=excluded.expires,verified_at=NULL,last_prompt_at=excluded.last_prompt_at,prompt_message_id=NULL WHERE turnstile_challenges.expires<=? OR (turnstile_challenges.verified_at IS NULL AND (turnstile_challenges.last_prompt_at IS NULL OR turnstile_challenges.last_prompt_at<=?)) RETURNING guest'),
@@ -130,7 +143,22 @@ function openNodeStore(file) {
     async consumeVerified(guestId, now) {
       return statements.consumeVerified.run(guestId, now).changes > 0;
     },
-    async isHumanVerified(guestId) { return !!statements.humanVerified.get(guestId); },
+    async guestGate(id, verifiedAfter = 0) {
+      const row = statements.guestGate.get(id, id, id, verifiedAfter);
+      return { blocked: !!row?.blocked, allowed: !!row?.allowed, verified: !!row?.verified };
+    },
+    async isAllowed(id) { return !!statements.allowed.get(id); },
+    async allow(id, now) { return statements.allow.run(id, now).changes > 0; },
+    async unallow(id) { return statements.unallow.run(id).changes; },
+    async listAllowed() { return statements.listAllowed.all(); },
+    async listBlocked() { return statements.listBlocked.all(); },
+    async setVerifyTtlDays(days) { statements.setVerifyTtl.run(days); },
+    async unverify(id) {
+      const changed = statements.unverifyGuest.run(id).changes;
+      statements.unverifyChallenge.run(id);
+      return changed > 0;
+    },
+    async guestInfo(id) { return statements.guestInfo.get(id, id, id, id) || null; },
     async getTurnstileChallenge(guestId, now) {
       const row = statements.getTurnstile.get(guestId, now);
       return row ? {

@@ -461,3 +461,50 @@ test('admin can hide the guest list keyboard and bring it back with /list', asyn
   assert.ok(ctx.last.reply_markup.keyboard.flat()
     .some(button => button.text.includes('（202）')));
 });
+
+test('owner manages allowlist, blocklist, verify ttl and owner help', async t => {
+  const ctx = mock(t, false, username, {
+    captchaMode: 'turnstile', verificationUrl: 'https://relay.example.com',
+  });
+  await ctx.bind();
+  await ctx.send(a, 'hello');
+  assert.match(ctx.last.text, /人机验证/);
+  await ctx.send(owner, '/allow ' + a);
+  assert.match(ctx.last.text, /已加入白名单/);
+  await ctx.send(a, 'direct');
+  assert.equal(ctx.last.method, 'copyMessage');
+  await ctx.send(owner, '/allowlist');
+  assert.match(ctx.last.text, /白名单（1 人）/);
+  assert.match(ctx.last.text, /（202）/);
+  await ctx.send(owner, '/block ' + a);
+  assert.match(ctx.last.text, /已屏蔽访客 202/);
+  const callsBefore = ctx.calls.length;
+  await ctx.send(a, 'blocked despite allowlist');
+  assert.equal(ctx.calls.length, callsBefore);
+  await ctx.send(owner, '/blocklist');
+  assert.match(ctx.last.text, /黑名单（1 人）/);
+  await ctx.send(owner, '/unblock ' + a);
+  assert.match(ctx.last.text, /已解除屏蔽/);
+  await ctx.send(owner, '/unallow ' + a);
+  assert.match(ctx.last.text, /已移出白名单/);
+  ctx.advance(6000);
+  await ctx.send(a, 'verify again');
+  assert.match(ctx.calls.at(-2).text, /人机验证/);
+  assert.equal(ctx.last.method, 'deleteMessage');
+  await ctx.send(owner, '/verify_ttl');
+  assert.match(ctx.last.text, /当前验证有效期：永久/);
+  await ctx.send(owner, '/verify_ttl 30');
+  assert.match(ctx.last.text, /已设为 30 天/);
+  await ctx.send(owner, '/verify_ttl');
+  assert.match(ctx.last.text, /当前验证有效期：30 天/);
+  await ctx.send(owner, '/guest ' + a);
+  assert.match(ctx.last.text, /白名单：否/);
+  assert.match(ctx.last.text, /验证状态：未验证/);
+  await ctx.send(owner, '/unverify ' + a);
+  assert.match(ctx.last.text, /没有可撤销/);
+  await ctx.send(owner, '/help4owner');
+  assert.match(ctx.last.text, /【黑白名单】/);
+  assert.match(ctx.last.text, /\/verify_ttl <天数>/);
+  await ctx.send(a, '/help4owner');
+  assert.doesNotMatch(ctx.last.text || '', /管理员命令/);
+});

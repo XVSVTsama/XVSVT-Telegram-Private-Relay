@@ -12,8 +12,9 @@ function openD1Store(db) {
 
   return {
     async getState() {
-      const row = await first('SELECT active_guest FROM state WHERE id=1');
-      return { owner: null, offset: 0, expires: null, active_guest: row?.active_guest ?? null };
+      const row = await first('SELECT active_guest, verify_ttl_days FROM state WHERE id=1');
+      return { owner: null, offset: 0, expires: null, active_guest: row?.active_guest ?? null,
+        verify_ttl_days: row?.verify_ttl_days ?? null };
     },
     async createInvite() { return false; },
     async claimInvite() { return false; },
@@ -77,9 +78,51 @@ function openD1Store(db) {
         guestId, now);
       return (result.meta?.changes || 0) > 0;
     },
-    async isHumanVerified(guestId) {
-      return !!await first(
-        'SELECT 1 AS found FROM guests WHERE id=? AND human_verified_at IS NOT NULL', guestId);
+    async guestGate(id, verifiedAfter = 0) {
+      const row = await first(
+        'SELECT EXISTS(SELECT 1 FROM blocked WHERE guest=?) AS blocked, ' +
+        'EXISTS(SELECT 1 FROM allowlist WHERE guest=?) AS allowed, ' +
+        'EXISTS(SELECT 1 FROM guests WHERE id=? AND human_verified_at>?) AS verified',
+        id, id, id, verifiedAfter);
+      return { blocked: !!row?.blocked, allowed: !!row?.allowed, verified: !!row?.verified };
+    },
+    async isAllowed(id) {
+      return !!await first('SELECT 1 AS found FROM allowlist WHERE guest=?', id);
+    },
+    async allow(id, now) {
+      const result = await run('INSERT OR IGNORE INTO allowlist VALUES(?,?)', id, now);
+      return (result.meta?.changes || 0) > 0;
+    },
+    async unallow(id) {
+      const result = await run('DELETE FROM allowlist WHERE guest=?', id);
+      return result.meta?.changes || 0;
+    },
+    async listAllowed() {
+      return all(
+        'SELECT allowlist.guest AS id, guests.name, guests.username FROM allowlist ' +
+        'LEFT JOIN guests ON guests.id=allowlist.guest ORDER BY allowlist.created, allowlist.guest');
+    },
+    async listBlocked() {
+      return all(
+        'SELECT blocked.guest AS id, guests.name, guests.username FROM blocked ' +
+        'LEFT JOIN guests ON guests.id=blocked.guest ORDER BY blocked.guest');
+    },
+    async setVerifyTtlDays(days) {
+      await run('UPDATE state SET verify_ttl_days=? WHERE id=1', days);
+    },
+    async unverify(id) {
+      const results = await db.batch([
+        db.prepare('UPDATE guests SET human_verified_at=NULL WHERE id=? AND human_verified_at IS NOT NULL').bind(id),
+        db.prepare('DELETE FROM turnstile_challenges WHERE guest=?').bind(id),
+      ]);
+      return (results[0]?.meta?.changes ?? 0) > 0;
+    },
+    async guestInfo(id) {
+      return first(
+        'SELECT guests.name, guests.username, guests.last_seen, guests.human_verified_at, ' +
+        'EXISTS(SELECT 1 FROM blocked WHERE guest=?) AS blocked, ' +
+        'EXISTS(SELECT 1 FROM allowlist WHERE guest=?) AS allowed ' +
+        'FROM (SELECT ? AS id) LEFT JOIN guests ON guests.id=?', id, id, id, id);
     },
     async getTurnstileChallenge(guestId, now) {
       const row = await first(
@@ -200,7 +243,7 @@ function openD1Store(db) {
     // or concurrently retried webhook inserts nothing and returns null.
     async beginUpdate(updateId, now) {
       const [state, claim] = await db.batch([
-        db.prepare('SELECT active_guest FROM state WHERE id=1'),
+        db.prepare('SELECT active_guest, verify_ttl_days FROM state WHERE id=1'),
         db.prepare('INSERT OR IGNORE INTO processed_updates(update_id,created) VALUES(?,?)')
           .bind(updateId, now),
       ]);
@@ -208,6 +251,7 @@ function openD1Store(db) {
       return {
         owner: null, offset: 0, expires: null,
         active_guest: state.results?.[0]?.active_guest ?? null,
+        verify_ttl_days: state.results?.[0]?.verify_ttl_days ?? null,
       };
     },
     async releaseUpdate(updateId) {

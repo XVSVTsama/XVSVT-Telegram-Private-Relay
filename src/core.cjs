@@ -11,6 +11,34 @@ const content = ['text', 'photo', 'video', 'animation', 'audio', 'document', 'vo
 const adminHelp = '你是管理员。可引用来信回复，也可用回复键盘切换访客后直接发送。引用来信发送 /block 屏蔽，/unblock 解除。发送 /list 显示用户列表。回复关联保留 30 天。';
 const guestHelp = '直接发消息即可联系管理员，回复会送到这里。管理员能看到你的昵称和 Telegram ID。支持文字、照片、语音和文件。';
 const guestVerified = '验证成功。' + guestHelp + '请重新发送刚才的内容，消息才会转交给管理员。';
+const ownerHelp = [
+  '管理员命令',
+  '',
+  '【用户列表】',
+  '/list 显示用户列表键盘',
+  '刷新用户列表 / 隐藏用户列表 / 取消当前用户（键盘按钮）',
+  '点键盘上的访客按钮切换当前访客，之后直接发送即发给该访客',
+  '',
+  '【黑白名单】',
+  '/allow <ID> 加入白名单（免人机验证）',
+  '/unallow <ID> 移出白名单',
+  '/allowlist 查看白名单',
+  '/block <ID> 按 ID 屏蔽访客',
+  '/unblock <ID> 按 ID 解除屏蔽',
+  '/blocklist 查看黑名单',
+  '引用来信发送 /block 屏蔽、/unblock 解除',
+  '',
+  '【人机验证】',
+  '/verify_ttl 查看验证有效期',
+  '/verify_ttl <天数> 设置有效期，0 为永久',
+  '/unverify <ID> 撤销某访客的验证状态',
+  '/guest <ID> 查询访客状态（黑/白名单、验证与到期时间）',
+  '',
+  '【其他】',
+  '/help4owner 本说明',
+  '/start、/help 显示管理员说明与用户列表',
+  '回复关联保留 30 天',
+].join('\n');
 
 async function digest(value) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
@@ -87,6 +115,23 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
     };
   }
 
+  function guestLine(row) {
+    const name = row.name ? row.name + ' ' : '';
+    const username = row.username ? '@' + row.username + ' ' : '';
+    return name + username + '（' + row.id + '）';
+  }
+
+  function listText(title, rows) {
+    if (!rows.length) return title + '为空。';
+    const lines = rows.slice(0, 50).map(guestLine);
+    if (rows.length > 50) lines.push('…共 ' + rows.length + ' 人');
+    return title + '（' + rows.length + ' 人）：\n' + lines.join('\n');
+  }
+
+  function dateText(timestamp) {
+    return new Date(timestamp).toISOString().slice(0, 10);
+  }
+
   function buttonGuest(text) {
     return text.match(/^(?:沟通|切换)：.*?（(\d{1,16})）$/)?.[1];
   }
@@ -158,10 +203,12 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
       if (!await store.saveGuest(id, guestName(m.from), guestUsername(m.from), now())) return;
     }
     if (!admin && captchaMode === 'turnstile') {
-      if (await store.isHumanVerified(id)) {
+      const ttlDays = state.verify_ttl_days || 0;
+      const gate = await store.guestGate(
+        id, ttlDays > 0 ? now() - ttlDays * 24 * HOUR : 0);
+      if (gate.blocked) return;
+      if (gate.allowed || gate.verified) {
         if (!await store.saveGuest(id, guestName(m.from), guestUsername(m.from), now())) return;
-      } else if (await store.isBlocked(id)) {
-        return;
       } else {
         const current = now();
         const challenge = await store.getTurnstileChallenge(id, current);
@@ -174,8 +221,11 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
       }
     }
     if (!admin && captchaMode === 'local') {
-      if (await store.isBlocked(id)) return;
-      if (await store.knownGuest(id, now() - TTL)) {
+      const gate = await store.guestGate(id);
+      if (gate.blocked) return;
+      if (gate.allowed) {
+        await store.saveGuest(id, guestName(m.from), guestUsername(m.from), now());
+      } else if (await store.knownGuest(id, now() - TTL)) {
         await store.saveGuest(id, guestName(m.from), guestUsername(m.from), now());
       } else {
         const challenge = await store.getChallenge(id, now());
@@ -212,6 +262,11 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
         }
       }
     }
+    if (/^\/help4owner(?:@[a-zA-Z0-9_]+)?$/i.test(text)) {
+      await tell(id, admin ? ownerHelp : guestHelp,
+        admin ? await keyboardFor(selected) : undefined);
+      return;
+    }
     const command = text.match(/^\/(start|help|list)(?:@([a-zA-Z0-9_]+))?(?:\s|$)/i);
     if (command && (!command[2] || command[2].toLowerCase() === botUsername)) {
       if (admin && command[1].toLowerCase() === 'list') {
@@ -245,6 +300,79 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
       }
       if (text === '隐藏用户列表') {
         await tell(id, '用户列表已隐藏。发送 /list 重新显示。', { remove_keyboard: true });
+        return;
+      }
+      const idArg = name => {
+        const match = text.match(new RegExp('^/' + name + '\\s+(\\d{1,16})$'));
+        return match && Number.isSafeInteger(Number(match[1])) ? Number(match[1]) : null;
+      };
+      const reply = async message => {
+        await tell(id, message, await keyboardFor(selected));
+      };
+      let targetId;
+      if ((targetId = idArg('allow')) !== null) {
+        await reply(await store.allow(targetId, now())
+          ? '已加入白名单：' + targetId + '（免人机验证）'
+          : targetId + ' 已在白名单中。');
+        return;
+      }
+      if ((targetId = idArg('unallow')) !== null) {
+        await reply(await store.unallow(targetId)
+          ? '已移出白名单：' + targetId
+          : targetId + ' 不在白名单中。');
+        return;
+      }
+      if (text === '/allowlist') {
+        await reply(listText('白名单', await store.listAllowed()));
+        return;
+      }
+      if ((targetId = idArg('block')) !== null) {
+        await store.block(targetId);
+        await tell(id, '已屏蔽访客 ' + targetId,
+          await keyboardFor(selected === targetId ? null : selected));
+        return;
+      }
+      if (text === '/blocklist') {
+        await reply(listText('黑名单', await store.listBlocked()));
+        return;
+      }
+      if (text === '/verify_ttl') {
+        const days = state.verify_ttl_days || 0;
+        await reply('当前验证有效期：' + (days > 0 ? days + ' 天' : '永久') +
+          '。发送 /verify_ttl <天数> 修改，0 为永久。');
+        return;
+      }
+      const ttlMatch = text.match(/^\/verify_ttl\s+(\d{1,5})$/);
+      if (ttlMatch) {
+        const days = Number(ttlMatch[1]);
+        await store.setVerifyTtlDays(days);
+        await reply('验证有效期已设为' + (days > 0 ? ' ' + days + ' 天' : '永久') + '。');
+        return;
+      }
+      if ((targetId = idArg('unverify')) !== null) {
+        await reply(await store.unverify(targetId)
+          ? '已撤销 ' + targetId + ' 的验证状态，下次发消息需重新验证。'
+          : targetId + ' 没有可撤销的验证状态。');
+        return;
+      }
+      if ((targetId = idArg('guest')) !== null) {
+        const info = await store.guestInfo(targetId);
+        const days = state.verify_ttl_days || 0;
+        const lines = ['访客 ' + targetId];
+        if (info?.name) lines.push('昵称：' + info.name +
+          (info.username ? ' @' + info.username : ''));
+        lines.push('白名单：' + (info?.allowed ? '是' : '否'));
+        lines.push('黑名单：' + (info?.blocked ? '是' : '否'));
+        if (info?.human_verified_at) {
+          lines.push('验证时间：' + dateText(info.human_verified_at));
+          lines.push('验证到期：' + (days > 0
+            ? dateText(info.human_verified_at + days * 24 * HOUR)
+            : '永久'));
+        } else {
+          lines.push('验证状态：未验证');
+        }
+        if (info?.last_seen) lines.push('最近活跃：' + dateText(info.last_seen));
+        await reply(lines.join('\n'));
         return;
       }
     }

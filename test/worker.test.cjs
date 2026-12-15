@@ -307,3 +307,33 @@ test('turnstile siteverify fetch uses a Workers-supported redirect mode', async 
   assert.equal(valid, true);
   assert.equal(seen.init.redirect, 'manual');
 });
+
+test('verification expires after the owner-set ttl', async t => {
+  let current = 1797000000000;
+  const ctx = await setup(t, null, {
+    now: () => current,
+    verifyTurnstile: async () => true,
+  }, {
+    CAPTCHA_MODE: 'turnstile',
+    TURNSTILE_SITE_KEY: 'test-site-key-0123456789',
+    TURNSTILE_SECRET: 'test-turnstile-secret-0123456789',
+    TURNSTILE_HOSTNAME: 'relay.example.com',
+  });
+  await ctx.post(ctx.message(guest, 'hello'));
+  const token = ctx.calls.at(-1).reply_markup.inline_keyboard[0][0].url.split('#')[1];
+  const complete = await ctx.worker.fetch(new Request('https://relay.example.com/verify/complete', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'https://relay.example.com' },
+    body: JSON.stringify({ challenge: token, token: 'turnstile-token' }),
+  }), ctx.env);
+  assert.equal(complete.status, 200);
+  await ctx.post(ctx.message(guest, 'verified'));
+  assert.equal(ctx.calls.at(-1).method, 'copyMessage');
+  await ctx.post(ctx.message(owner, '/verify_ttl 1'));
+  assert.match(ctx.calls.at(-1).text, /已设为 1 天/);
+  current += 2 * 24 * 3600000;
+  await ctx.post(ctx.message(guest, 'expired'));
+  assert.match(ctx.calls.at(-1).text, /人机验证/);
+  await ctx.post(ctx.message(owner, '/guest ' + guest));
+  assert.match(ctx.calls.at(-1).text, /验证到期：/);
+});
