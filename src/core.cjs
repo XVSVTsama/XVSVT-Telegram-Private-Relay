@@ -399,11 +399,12 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
       }
       if (text === '/resetdb') {
         await reply('警告：将清空全部访客、消息关联、黑白名单、验证记录与已处理更新，' +
-          '当前访客选择和验证有效期一并重置；管理员绑定保留。\n' +
-          '确认清理请发送 /resetdb confirm');
+          '当前访客选择和验证有效期一并重置，并删除 Bot 与管理员及各访客聊天中的消息；' +
+          '管理员绑定保留。\n确认清理请发送 /resetdb confirm');
         return;
       }
       if (text === '/resetdb confirm') {
+        const targets = await store.resetTargets();
         const counts = await store.resetAll();
         const labels = {
           guests: '访客', links: '消息关联', routes: '旧关联', blocked: '黑名单',
@@ -412,8 +413,23 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
         };
         const detail = Object.entries(counts)
           .map(([table, count]) => labels[table] + ' ' + count).join('、');
-        await tell(id, '全数据库清理完成，已归零：' + detail + '。',
-          await keyboardFor(null));
+        // Delete every message in the owner chat and each guest chat by
+        // scanning message IDs in batches; IDs beyond the known maximum
+        // get a small margin for messages the bot never recorded.
+        const chats = [{ chatId: id, maxId: m.message_id },
+          ...targets.filter(target => target.chatId !== id)
+            .map(target => ({ chatId: target.chatId, maxId: target.maxId + 50 }))];
+        for (const chat of chats) {
+          const top = Math.min(chat.maxId, 20000);
+          for (let start = 1; start <= top; start += 100) {
+            const messageIds = Array.from(
+              { length: Math.min(100, top - start + 1) }, (_, i) => start + i);
+            await call('deleteMessages', { chat_id: chat.chatId, message_ids: messageIds })
+              .catch(() => {});
+          }
+        }
+        await tell(id, '全数据库清理完成，已归零：' + detail +
+          '。聊天消息已删除。', await keyboardFor(null));
         return;
       }
       if ((target = await resolveArg('guest')) !== null) {

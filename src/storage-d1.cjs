@@ -238,6 +238,28 @@ function openD1Store(db) {
         guest, cutoff,
       );
     },
+    async resetTargets() {
+      const chats = new Map();
+      const bump = (id, maxId) => {
+        if (Number.isSafeInteger(id) && Number.isSafeInteger(maxId)) {
+          chats.set(id, Math.max(chats.get(id) || 0, maxId));
+        }
+      };
+      for (const row of await all(
+        'SELECT id, last_message FROM guests')) bump(row.id, row.last_message || 1);
+      for (const row of await all(
+        'SELECT guest, MAX(original) AS max_id FROM links GROUP BY guest')) {
+        bump(row.guest, row.max_id);
+      }
+      for (const row of await all(
+        'SELECT guest, prompt_message_id FROM turnstile_challenges ' +
+        'WHERE prompt_message_id IS NOT NULL')) bump(row.guest, row.prompt_message_id);
+      for (const row of await all(
+        'SELECT guest FROM blocked UNION SELECT guest FROM allowlist')) {
+        if (!chats.has(row.guest)) chats.set(row.guest, 1);
+      }
+      return [...chats].map(([chatId, maxId]) => ({ chatId, maxId }));
+    },
     async resetAll() {
       const tables = ['guests', 'links', 'blocked', 'allowlist',
         'verification_challenges', 'turnstile_challenges', 'processed_updates'];

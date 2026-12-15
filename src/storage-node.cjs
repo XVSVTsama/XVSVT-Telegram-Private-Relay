@@ -208,6 +208,35 @@ function openNodeStore(file) {
     },
     async findReverse(guest, original, cutoff) { return statements.reverse.get(guest, original, cutoff) || null; },
     async latestRef(guest, cutoff) { return statements.latest.get(guest, cutoff, guest, cutoff) || null; },
+    async resetTargets() {
+      const chats = new Map();
+      const bump = (id, maxId) => {
+        if (Number.isSafeInteger(id) && Number.isSafeInteger(maxId)) {
+          chats.set(id, Math.max(chats.get(id) || 0, maxId));
+        }
+      };
+      for (const row of db.prepare('SELECT id, last_message FROM guests').all()) {
+        bump(row.id, row.last_message || 1);
+      }
+      for (const row of db.prepare(
+        'SELECT guest, MAX(original) AS max_id FROM links GROUP BY guest').all()) {
+        bump(row.guest, row.max_id);
+      }
+      for (const row of db.prepare(
+        'SELECT guest, MAX(original) AS max_id FROM routes GROUP BY guest').all()) {
+        bump(row.guest, row.max_id);
+      }
+      for (const row of db.prepare(
+        'SELECT guest, prompt_message_id FROM turnstile_challenges ' +
+        'WHERE prompt_message_id IS NOT NULL').all()) {
+        bump(row.guest, row.prompt_message_id);
+      }
+      for (const row of db.prepare(
+        'SELECT guest FROM blocked UNION SELECT guest FROM allowlist').all()) {
+        if (!chats.has(row.guest)) chats.set(row.guest, 1);
+      }
+      return [...chats].map(([chatId, maxId]) => ({ chatId, maxId }));
+    },
     async resetAll() {
       const tables = ['guests', 'links', 'routes', 'blocked', 'allowlist',
         'verification_challenges', 'turnstile_challenges'];

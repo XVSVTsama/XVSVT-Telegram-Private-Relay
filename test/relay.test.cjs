@@ -549,6 +549,11 @@ test('owner /resetdb requires confirmation and zeroes all data', async t => {
   assert.match(ctx.last.text, /白名单（1 人）/);
   await ctx.send(owner, '/resetdb confirm');
   assert.match(ctx.last.text, /全数据库清理完成/);
+  assert.match(ctx.last.text, /聊天消息已删除/);
+  const deletions = ctx.calls.filter(call => call.method === 'deleteMessages');
+  assert.ok(deletions.some(call => call.chat_id === owner));
+  assert.ok(deletions.some(call => call.chat_id === a));
+  assert.ok(deletions.every(call => call.message_ids.length <= 100));
   assert.match(ctx.last.text, /访客 1/);
   assert.match(ctx.last.text, /白名单 1/);
   assert.match(ctx.last.text, /黑名单 1/);
