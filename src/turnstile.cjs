@@ -46,7 +46,7 @@ async function verifyTurnstileToken({
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ secret, response: token }),
-      redirect: "error"
+      redirect: "manual"
     });
   } catch {
     log("turnstile verify failed", "fetch_failed");
@@ -112,6 +112,7 @@ h1{margin:0 0 10px;font-size:1.45rem}p{color:#4d5b72}.widget{min-height:68px;mar
   const status = document.getElementById('status');
   let widgetData = null;
   let rendered = false;
+  let failures = 0;
   const showError = message => { status.textContent = message; };
   const renderWidget = () => {
 if (rendered || !widgetData || !window.turnstile) return;
@@ -132,12 +133,14 @@ window.turnstile.render('#turnstile', {
       if (response.ok && result.ok === true) {
         status.textContent = '验证成功。请返回 Telegram 并重新发送刚才的内容。';
       } else {
+        failures += 1;
         showError(result.message || '验证失败或已过期，请返回 Telegram 重新发起验证。');
-        if (window.turnstile) window.turnstile.reset();
+        if (failures < 3 && window.turnstile) window.turnstile.reset();
       }
     } catch {
+      failures += 1;
       showError('暂时无法完成验证，请返回 Telegram，稍后重新发起。');
-      if (window.turnstile) window.turnstile.reset();
+      if (failures < 3 && window.turnstile) window.turnstile.reset();
     }
   },
   'expired-callback': () => showError('验证已过期，请返回 Telegram 重新发起验证。'),

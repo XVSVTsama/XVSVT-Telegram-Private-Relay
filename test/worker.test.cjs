@@ -282,3 +282,22 @@ test('turnstile verify logs the failure reason without token or secret', async (
     assert.ok(!entries[0].includes(base.expectedCdata));
   }
 });
+
+test('turnstile siteverify fetch uses a Workers-supported redirect mode', async () => {
+  const { verifyTurnstileToken } = require('../src/turnstile.cjs');
+  let seen;
+  const valid = await verifyTurnstileToken({
+    token: 'turnstile-token-value',
+    secret: 'turnstile-secret-value',
+    expectedHostname: 'relay.example.com',
+    expectedCdata: 'a'.repeat(64),
+    fetchImpl: async (url, init) => {
+      seen = { url, init };
+      return { ok: true, status: 200, json: async () => ({
+        success: true, hostname: 'relay.example.com', action: 'guest_verify', cdata: 'a'.repeat(64),
+      }) };
+    },
+  });
+  assert.equal(valid, true);
+  assert.equal(seen.init.redirect, 'manual');
+});
