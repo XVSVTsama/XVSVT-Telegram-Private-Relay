@@ -25,7 +25,7 @@ const body = remove
       url,
       secret_token: secret,
       allowed_updates: ['message'],
-      // One connection preserves update order for the shared reply keyboard.
+      // One connection preserves update order.
       max_connections: 1,
       drop_pending_updates: false,
     };

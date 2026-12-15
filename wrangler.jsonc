@@ -10,8 +10,9 @@
     // Replace both values before deploying.
     "BOT_USERNAME": "your_private_relay_bot",
     "OWNER_ID": "0",
-    // Guest verification: turnstile (default) or off. The hostname must be
-    // the Worker's own custom domain and a Turnstile widget hostname.
+    // Guest verification: turnstile (default) or off. The hostname is the
+    // Worker's own domain (custom or workers.dev), a Turnstile widget
+    // hostname, and the host serving the verification page and Web App.
     "CAPTCHA_MODE": "turnstile",
     "TURNSTILE_SITE_KEY": "REPLACE_WITH_TURNSTILE_SITE_KEY",
     "TURNSTILE_HOSTNAME": "relay.example.com"

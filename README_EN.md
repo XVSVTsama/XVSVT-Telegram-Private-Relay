@@ -2,19 +2,19 @@
 
 <h1 align="center">XVSVT Telegram Private Relay</h1>
 
-<p align="center">Receive Telegram private messages in one admin chat, then switch contacts with a custom reply keyboard.</p>
+<p align="center">Receive Telegram private messages through a bot, then manage visitors in an owner Web App or with a reply keyboard.</p>
 
 <p align="center"><a href="README.md">简体中文</a> · <a href="LICENSE">License</a> · <a href=".github/workflows/ci.yml">CI</a></p>
 
-A dependency-free relay that runs on your Linux host or on Cloudflare Workers. Visitors chat with your bot. Messages appear in the operator's private chat; the operator can reply to a visitor or select one from the Reply Keyboard and send a new message directly. SQLite or Cloudflare D1 stores routing metadata, never message bodies or media.
+A dependency-free relay that runs on your Linux host or on Cloudflare Workers. Visitors chat with your bot. On Workers the operator reads and replies in an owner-only Web App pseudo-chat (custom groups, unread badges, synchronized deletion, export, full administration), while the admin chat keeps one auto-refreshing unread summary; on Node messages appear in the operator's private chat with a Reply Keyboard. SQLite or Cloudflare D1 stores recorded message text/captions and media file_id references for history, not media bytes.
 
 ## Features
 
-- Copy common Telegram message types between visitors and one private admin chat.
-- Show visitor display name and Telegram ID in the admin's Reply Keyboard. The list contains up to eight active, unblocked visitors from the last 30 days.
-- Select a visitor and send text or media directly. Each outbound message replies to that visitor's latest message.
+- Relay common Telegram message types between visitors and the operator.
+- Workers: owner Web App with custom groups, unread badges, sending every relayable type, synchronized deletion, three-level export re-sent as chat messages, and all owner administration; bot commands keep working.
+- Node: Reply Keyboard with up to eight active, unblocked visitors from the last 30 days; select a visitor and send text or media directly, quoting their latest message.
 - Preserve native reply context where Telegram provides a matching message ID.
-- Block or unblock a visitor by replying to one of their messages with /block or /unblock.
+- Manage allowlist/blocklist, verification TTL, and full-database reset by command (ID or @username) or in the Web App; on Node, /block and /unblock also work as quoted replies.
 - On Node, bind the first admin with a one-time invite that expires in 60 minutes. On Workers, configure the admin ID directly; an unconfigured owner fails closed.
 - Poll Telegram with one locked Node instance, or receive a secret-checked webhook on Workers with processed-update deduplication.
 - Run without third-party npm dependencies. Persist state in local SQLite or Cloudflare D1.
@@ -119,7 +119,7 @@ One bot cannot use long polling and a webhook at the same time. Stop the Node ru
 
 ## Privacy and data retention
 
-The bot copies visitor messages to the admin's Telegram chat. SQLite / D1 does not contain message bodies or media. It stores:
+On Workers, visitor messages are recorded in D1 for the Web App; on Node they are copied to the admin's Telegram chat. SQLite / D1 stores recorded message text/captions and media file_id references (not media bytes), plus:
 
 - Telegram IDs, display names, usernames, last activity, and the latest visitor-side message ID. Unblocked guest records expire after 30 days without activity.
 - Message-ID mappings between the admin and visitor chats, retained for 30 days.
@@ -139,7 +139,7 @@ npm test
 npm run audit
 ~~~
 
-The 34 tests cover routing with a mock Bot API and temporary SQLite databases, Workers webhook and D1 behaviour over a temporary SQLite database, plus source auditing with temporary Git repositories. They never contact Telegram, send messages, or read deployment environment variables. The source audit scans the current working tree, exact Git index blobs, and blobs reachable from local Git refs. It detects common Bot/GitHub token patterns, private-key PEM headers, and private runtime paths. Git-ignored local `.env` files that are not forcibly staged are not read; a staged private path is rejected. Run the audit before the first public commit; later runs also inspect committed history. GitHub Actions runs syntax checks, all 34 offline tests, and the source audit on Node.js 22 and 24 with read-only repository permissions. It also builds the container and checks state and invite persistence with networking disabled, a read-only root filesystem, and a writable private volume.
+The 45 tests cover routing with a mock Bot API and temporary SQLite databases, Workers webhook and D1 behaviour over a temporary SQLite database, plus source auditing with temporary Git repositories. They never contact Telegram, send messages, or read deployment environment variables. The source audit scans the current working tree, exact Git index blobs, and blobs reachable from local Git refs. It detects common Bot/GitHub token patterns, private-key PEM headers, and private runtime paths. Git-ignored local `.env` files that are not forcibly staged are not read; a staged private path is rejected. Run the audit before the first public commit; later runs also inspect committed history. GitHub Actions runs syntax checks, all 45 offline tests, and the source audit on Node.js 22 and 24 with read-only repository permissions. It also builds the container and checks state and invite persistence with networking disabled, a read-only root filesystem, and a writable private volume.
 
 ## Operational boundaries
 

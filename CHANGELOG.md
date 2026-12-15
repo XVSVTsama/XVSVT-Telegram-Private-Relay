@@ -7,6 +7,8 @@
 - Add Wrangler configuration, a D1 migration, a webhook registration script, and offline Workers tests.
 - Add guest human verification: Cloudflare Turnstile on Workers and an arithmetic challenge on Node, both disableable with CAPTCHA_MODE=off.
 - Claim processed update IDs before delivery on Workers, merge D1 round trips, and add guest/link indexes.
+- Add owner allowlist/blocklist and verification-TTL commands by ID or @username, /help4owner, a hideable guest-list keyboard, and /resetdb full-database reset with chat-message deletion.
+- Add the owner-only Web App pseudo-chat on Workers: custom groups, unread badges, recorded history, sending every relayable type, synchronized deletion, three-level export, and full administration; guest messages no longer enter the admin chat, which keeps one auto-refreshing unread summary notification.
 
 ## 1.0.0 — 2026-12-13
 

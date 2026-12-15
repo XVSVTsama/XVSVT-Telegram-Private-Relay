@@ -448,7 +448,7 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
         };
         const detail = Object.entries(counts)
           .map(([table, count]) => labels[table] + ' ' + count).join('、');
-        // Delete every message in the owner chat and each guest chat by
+        // Delete reachable messages in the owner chat and each guest chat by
         // scanning message IDs in batches; IDs beyond the known maximum
         // get a small margin for messages the bot never recorded.
         const chats = [{ chatId: id, maxId: m.message_id },

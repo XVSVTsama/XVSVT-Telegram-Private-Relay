@@ -10,6 +10,6 @@ If a BotFather token has appeared in a public post, issue, screenshot, or reposi
 
 ## Local data
 
-The runtime directory contains Telegram user IDs, display names, usernames, the selected conversation ID, blocked IDs, message-routing IDs, and service status. Message bodies and media are not stored. Restrict filesystem access to the operator; runtime backups contain personal data too.
+The runtime directory (Node) or D1 database (Workers) contains Telegram user IDs, display names, usernames, the selected conversation ID, blocked/allowlisted IDs, message-routing IDs, recorded message text/captions with media file_id references, custom groups, read markers, and service status. Media bytes are not stored. Restrict filesystem access to the operator; runtime backups contain personal data too.
 
 CI and offline tests do not read deployment environment files, real bot tokens, chats, or runtime databases. They use a mock API and temporary SQLite data, and never contact Telegram. The deployed service reads its configured bot token and local routing database and exchanges messages through the Telegram Bot API.
