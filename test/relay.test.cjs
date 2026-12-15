@@ -535,3 +535,30 @@ test('owner commands resolve @username, refreshed when the guest messages', asyn
   await ctx.send(owner, '/unblock @new_name');
   assert.match(ctx.last.text, /已解除屏蔽：@new_name（202）/);
 });
+
+test('owner /resetdb requires confirmation and zeroes all data', async t => {
+  const ctx = mock(t);
+  await ctx.bind();
+  await ctx.send(a, 'hello');
+  await ctx.send(owner, '/allow ' + a);
+  await ctx.send(owner, '/block ' + b);
+  await ctx.send(owner, '/verify_ttl 30');
+  await ctx.send(owner, '/resetdb');
+  assert.match(ctx.last.text, /警告/);
+  await ctx.send(owner, '/allowlist');
+  assert.match(ctx.last.text, /白名单（1 人）/);
+  await ctx.send(owner, '/resetdb confirm');
+  assert.match(ctx.last.text, /全数据库清理完成/);
+  assert.match(ctx.last.text, /访客 1/);
+  assert.match(ctx.last.text, /白名单 1/);
+  assert.match(ctx.last.text, /黑名单 1/);
+  await ctx.send(owner, '/allowlist');
+  assert.match(ctx.last.text, /白名单为空/);
+  await ctx.send(owner, '/blocklist');
+  assert.match(ctx.last.text, /黑名单为空/);
+  await ctx.send(owner, '/verify_ttl');
+  assert.match(ctx.last.text, /永久/);
+  assert.equal(ctx.relay.status().bound, true);
+  await ctx.send(a, 'after reset');
+  assert.equal(ctx.last.method, 'copyMessage');
+});

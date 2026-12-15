@@ -208,6 +208,25 @@ function openNodeStore(file) {
     },
     async findReverse(guest, original, cutoff) { return statements.reverse.get(guest, original, cutoff) || null; },
     async latestRef(guest, cutoff) { return statements.latest.get(guest, cutoff, guest, cutoff) || null; },
+    async resetAll() {
+      const tables = ['guests', 'links', 'routes', 'blocked', 'allowlist',
+        'verification_challenges', 'turnstile_challenges'];
+      const counts = {};
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const table of tables) {
+          counts[table] = db.prepare('SELECT COUNT(*) AS n FROM ' + table).get().n;
+          db.exec('DELETE FROM ' + table);
+        }
+        db.exec('UPDATE state SET active_guest=NULL, verify_ttl_days=NULL, ' +
+          'invite=NULL, expires=NULL WHERE id=1');
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+      return counts;
+    },
     async cleanup(cutoff, now = Date.now()) {
       statements.purgeRoutes.run(cutoff);
       statements.purgeLinks.run(cutoff);

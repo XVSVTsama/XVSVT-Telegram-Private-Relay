@@ -35,6 +35,10 @@ const ownerHelp = [
   '/guest <ID|@用户名> 查询访客状态（黑/白名单、验证与到期时间）',
   '用 @用户名操作前，该用户需先给 Bot 发过消息',
   '',
+  '【数据库】',
+  '/resetdb 全数据库清理（需再发 /resetdb confirm 确认）',
+  '清空访客、关联、黑白名单与验证记录，保留管理员绑定',
+  '',
   '【其他】',
   '/help4owner 本说明',
   '/start、/help 显示管理员说明与用户列表',
@@ -391,6 +395,25 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
             ? '已撤销 ' + target.label + ' 的验证状态，下次发消息需重新验证。'
             : target.label + ' 没有可撤销的验证状态。');
         }
+        return;
+      }
+      if (text === '/resetdb') {
+        await reply('警告：将清空全部访客、消息关联、黑白名单、验证记录与已处理更新，' +
+          '当前访客选择和验证有效期一并重置；管理员绑定保留。\n' +
+          '确认清理请发送 /resetdb confirm');
+        return;
+      }
+      if (text === '/resetdb confirm') {
+        const counts = await store.resetAll();
+        const labels = {
+          guests: '访客', links: '消息关联', routes: '旧关联', blocked: '黑名单',
+          allowlist: '白名单', verification_challenges: '算术验证',
+          turnstile_challenges: '人机验证', processed_updates: '已处理更新',
+        };
+        const detail = Object.entries(counts)
+          .map(([table, count]) => labels[table] + ' ' + count).join('、');
+        await tell(id, '全数据库清理完成，已归零：' + detail + '。',
+          await keyboardFor(null));
         return;
       }
       if ((target = await resolveArg('guest')) !== null) {

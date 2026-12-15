@@ -238,6 +238,20 @@ function openD1Store(db) {
         guest, cutoff,
       );
     },
+    async resetAll() {
+      const tables = ['guests', 'links', 'blocked', 'allowlist',
+        'verification_challenges', 'turnstile_challenges', 'processed_updates'];
+      const counts = {};
+      for (const table of tables) {
+        const row = await first('SELECT COUNT(*) AS n FROM ' + table);
+        counts[table] = row?.n || 0;
+      }
+      await db.batch([
+        ...tables.map(table => db.prepare('DELETE FROM ' + table)),
+        db.prepare('UPDATE state SET active_guest=NULL, verify_ttl_days=NULL WHERE id=1'),
+      ]);
+      return counts;
+    },
     async cleanup(cutoff, now = Date.now()) {
       await db.batch([
         db.prepare('DELETE FROM links WHERE created<=?').bind(cutoff),
