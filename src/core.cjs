@@ -20,19 +20,20 @@ const ownerHelp = [
   '点键盘上的访客按钮切换当前访客，之后直接发送即发给该访客',
   '',
   '【黑白名单】',
-  '/allow <ID> 加入白名单（免人机验证）',
-  '/unallow <ID> 移出白名单',
+  '/allow <ID|@用户名> 加入白名单（免人机验证）',
+  '/unallow <ID|@用户名> 移出白名单',
   '/allowlist 查看白名单',
-  '/block <ID> 按 ID 屏蔽访客',
-  '/unblock <ID> 按 ID 解除屏蔽',
+  '/block <ID|@用户名> 屏蔽访客',
+  '/unblock <ID|@用户名> 解除屏蔽',
   '/blocklist 查看黑名单',
   '引用来信发送 /block 屏蔽、/unblock 解除',
   '',
   '【人机验证】',
   '/verify_ttl 查看验证有效期',
   '/verify_ttl <天数> 设置有效期，0 为永久',
-  '/unverify <ID> 撤销某访客的验证状态',
-  '/guest <ID> 查询访客状态（黑/白名单、验证与到期时间）',
+  '/unverify <ID|@用户名> 撤销某访客的验证状态',
+  '/guest <ID|@用户名> 查询访客状态（黑/白名单、验证与到期时间）',
+  '用 @用户名操作前，该用户需先给 Bot 发过消息',
   '',
   '【其他】',
   '/help4owner 本说明',
@@ -198,6 +199,12 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
 
     const admin = id === owner;
     const selected = state.active_guest || null;
+    if (!admin) {
+      const username = guestUsername(m.from);
+      if (username && /^[A-Za-z0-9_]{5,32}$/.test(username)) {
+        await store.rememberUsername(id, username.toLowerCase(), now());
+      }
+    }
     if (!admin && captchaMode === 'off') {
       // saveGuest reports false for a blocked guest without writing anything.
       if (!await store.saveGuest(id, guestName(m.from), guestUsername(m.from), now())) return;
@@ -302,34 +309,63 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
         await tell(id, '用户列表已隐藏。发送 /list 重新显示。', { remove_keyboard: true });
         return;
       }
-      const idArg = name => {
-        const match = text.match(new RegExp('^/' + name + '\\s+(\\d{1,16})$'));
-        return match && Number.isSafeInteger(Number(match[1])) ? Number(match[1]) : null;
-      };
       const reply = async message => {
         await tell(id, message, await keyboardFor(selected));
       };
-      let targetId;
-      if ((targetId = idArg('allow')) !== null) {
-        await reply(await store.allow(targetId, now())
-          ? '已加入白名单：' + targetId + '（免人机验证）'
-          : targetId + ' 已在白名单中。');
+      // Owner commands target a guest by numeric ID or @username; the
+      // username mapping is refreshed whenever that guest messages.
+      const resolveArg = async name => {
+        const match = text.match(
+          new RegExp('^/' + name + '\\s+(?:(\\d{1,16})|@([A-Za-z0-9_]{5,32}))$'));
+        if (!match) return null;
+        if (match[1]) {
+          const guestId = Number(match[1]);
+          return Number.isSafeInteger(guestId) ? { id: guestId, label: String(guestId) } : null;
+        }
+        const username = match[2].toLowerCase();
+        const guestId = await store.findGuestByUsername(username);
+        if (!guestId) {
+          await reply('未知用户名 @' + match[2] +
+            '：该用户需先给 Bot 发过消息，Bot 才能知道对应的 ID。');
+          return { unknown: true };
+        }
+        return { id: guestId, label: '@' + match[2] + '（' + guestId + '）' };
+      };
+      let target;
+      if ((target = await resolveArg('allow')) !== null) {
+        if (!target.unknown) {
+          await reply(await store.allow(target.id, now())
+            ? '已加入白名单：' + target.label + '（免人机验证）'
+            : target.label + ' 已在白名单中。');
+        }
         return;
       }
-      if ((targetId = idArg('unallow')) !== null) {
-        await reply(await store.unallow(targetId)
-          ? '已移出白名单：' + targetId
-          : targetId + ' 不在白名单中。');
+      if ((target = await resolveArg('unallow')) !== null) {
+        if (!target.unknown) {
+          await reply(await store.unallow(target.id)
+            ? '已移出白名单：' + target.label
+            : target.label + ' 不在白名单中。');
+        }
         return;
       }
       if (text === '/allowlist') {
         await reply(listText('白名单', await store.listAllowed()));
         return;
       }
-      if ((targetId = idArg('block')) !== null) {
-        await store.block(targetId);
-        await tell(id, '已屏蔽访客 ' + targetId,
-          await keyboardFor(selected === targetId ? null : selected));
+      if ((target = await resolveArg('block')) !== null) {
+        if (!target.unknown) {
+          await store.block(target.id);
+          await tell(id, '已屏蔽访客 ' + target.label,
+            await keyboardFor(selected === target.id ? null : selected));
+        }
+        return;
+      }
+      if ((target = await resolveArg('unblock')) !== null) {
+        if (!target.unknown) {
+          await reply(await store.unblock(target.id)
+            ? '已解除屏蔽：' + target.label
+            : target.label + ' 未被屏蔽。');
+        }
         return;
       }
       if (text === '/blocklist') {
@@ -349,30 +385,34 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
         await reply('验证有效期已设为' + (days > 0 ? ' ' + days + ' 天' : '永久') + '。');
         return;
       }
-      if ((targetId = idArg('unverify')) !== null) {
-        await reply(await store.unverify(targetId)
-          ? '已撤销 ' + targetId + ' 的验证状态，下次发消息需重新验证。'
-          : targetId + ' 没有可撤销的验证状态。');
+      if ((target = await resolveArg('unverify')) !== null) {
+        if (!target.unknown) {
+          await reply(await store.unverify(target.id)
+            ? '已撤销 ' + target.label + ' 的验证状态，下次发消息需重新验证。'
+            : target.label + ' 没有可撤销的验证状态。');
+        }
         return;
       }
-      if ((targetId = idArg('guest')) !== null) {
-        const info = await store.guestInfo(targetId);
-        const days = state.verify_ttl_days || 0;
-        const lines = ['访客 ' + targetId];
-        if (info?.name) lines.push('昵称：' + info.name +
-          (info.username ? ' @' + info.username : ''));
-        lines.push('白名单：' + (info?.allowed ? '是' : '否'));
-        lines.push('黑名单：' + (info?.blocked ? '是' : '否'));
-        if (info?.human_verified_at) {
-          lines.push('验证时间：' + dateText(info.human_verified_at));
-          lines.push('验证到期：' + (days > 0
-            ? dateText(info.human_verified_at + days * 24 * HOUR)
-            : '永久'));
-        } else {
-          lines.push('验证状态：未验证');
+      if ((target = await resolveArg('guest')) !== null) {
+        if (!target.unknown) {
+          const info = await store.guestInfo(target.id);
+          const days = state.verify_ttl_days || 0;
+          const lines = ['访客 ' + target.label];
+          if (info?.name) lines.push('昵称：' + info.name +
+            (info.username ? ' @' + info.username : ''));
+          lines.push('白名单：' + (info?.allowed ? '是' : '否'));
+          lines.push('黑名单：' + (info?.blocked ? '是' : '否'));
+          if (info?.human_verified_at) {
+            lines.push('验证时间：' + dateText(info.human_verified_at));
+            lines.push('验证到期：' + (days > 0
+              ? dateText(info.human_verified_at + days * 24 * HOUR)
+              : '永久'));
+          } else {
+            lines.push('验证状态：未验证');
+          }
+          if (info?.last_seen) lines.push('最近活跃：' + dateText(info.last_seen));
+          await reply(lines.join('\n'));
         }
-        if (info?.last_seen) lines.push('最近活跃：' + dateText(info.last_seen));
-        await reply(lines.join('\n'));
         return;
       }
     }
@@ -387,12 +427,6 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
     const args = { from_chat_id: id, message_id: m.message_id, chat_id: owner };
     let target;
     if (admin) {
-      const byId = text.match(/^\/unblock\s+(\d{1,16})$/);
-      if (byId && Number.isSafeInteger(Number(byId[1]))) {
-        const changed = await store.unblock(Number(byId[1]));
-        await tell(id, changed ? '已解除屏蔽。' : '该 ID 未被屏蔽。', await keyboardFor(selected));
-        return;
-      }
       const hasQuote = Boolean(m.reply_to_message);
       target = hasQuote ? await store.findRoute(m.reply_to_message.message_id, now() - TTL) : null;
       if (hasQuote && !target) {

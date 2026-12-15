@@ -117,6 +117,20 @@ function openD1Store(db) {
       ]);
       return (results[0]?.meta?.changes ?? 0) > 0;
     },
+    async rememberUsername(id, username, now) {
+      await db.batch([
+        db.prepare('DELETE FROM usernames WHERE guest=? AND username<>?').bind(id, username),
+        db.prepare(
+          'INSERT INTO usernames(username,guest,updated) VALUES(?,?,?) ' +
+          'ON CONFLICT(username) DO UPDATE SET guest=excluded.guest,updated=excluded.updated ' +
+          'WHERE usernames.guest<>excluded.guest',
+        ).bind(username, id, now),
+      ]);
+    },
+    async findGuestByUsername(username) {
+      const row = await first('SELECT guest FROM usernames WHERE username=?', username);
+      return row?.guest ?? null;
+    },
     async guestInfo(id) {
       return first(
         'SELECT guests.name, guests.username, guests.last_seen, guests.human_verified_at, ' +

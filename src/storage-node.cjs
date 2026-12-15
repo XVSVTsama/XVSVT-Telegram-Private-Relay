@@ -16,6 +16,8 @@ function openNodeStore(file) {
     'DROP INDEX IF EXISTS links_guest;' +
     'CREATE TABLE IF NOT EXISTS blocked (guest INTEGER PRIMARY KEY);' +
     'CREATE TABLE IF NOT EXISTS allowlist (guest INTEGER PRIMARY KEY, created INTEGER NOT NULL);' +
+    'CREATE TABLE IF NOT EXISTS usernames (username TEXT PRIMARY KEY, guest INTEGER NOT NULL, updated INTEGER NOT NULL);' +
+    'CREATE INDEX IF NOT EXISTS usernames_guest ON usernames(guest);' +
     'CREATE TABLE IF NOT EXISTS guests (id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT, last_seen INTEGER NOT NULL, last_message INTEGER);' +
     'CREATE INDEX IF NOT EXISTS guests_last_seen ON guests(last_seen DESC, id DESC);' +
     'CREATE TABLE IF NOT EXISTS verification_challenges (guest INTEGER PRIMARY KEY, answer INTEGER NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, verified_at INTEGER, last_prompt_at INTEGER);' +
@@ -24,6 +26,10 @@ function openNodeStore(file) {
     'CREATE INDEX IF NOT EXISTS turnstile_challenges_expiry ON turnstile_challenges(expires);' +
     'CREATE INDEX IF NOT EXISTS turnstile_challenges_hash ON turnstile_challenges(challenge_hash);',
   );
+  if (!db.prepare('SELECT 1 FROM usernames LIMIT 1').get()) {
+    db.exec('INSERT OR IGNORE INTO usernames(username,guest,updated) ' +
+      'SELECT lower(username),id,last_seen FROM guests WHERE username IS NOT NULL');
+  }
   const guestColumns = db.prepare('PRAGMA table_info(guests)').all();
   if (!guestColumns.some(column => column.name === 'last_message')) {
     db.exec('ALTER TABLE guests ADD COLUMN last_message INTEGER');
@@ -94,6 +100,9 @@ function openNodeStore(file) {
     setVerifyTtl: sql('UPDATE state SET verify_ttl_days=? WHERE id=1'),
     unverifyGuest: sql('UPDATE guests SET human_verified_at=NULL WHERE id=? AND human_verified_at IS NOT NULL'),
     unverifyChallenge: sql('DELETE FROM turnstile_challenges WHERE guest=?'),
+    rememberUsernameDelete: sql('DELETE FROM usernames WHERE guest=? AND username<>?'),
+    rememberUsername: sql('INSERT INTO usernames(username,guest,updated) VALUES(?,?,?) ON CONFLICT(username) DO UPDATE SET guest=excluded.guest,updated=excluded.updated WHERE usernames.guest<>excluded.guest'),
+    findByUsername: sql('SELECT guest FROM usernames WHERE username=?'),
     guestInfo: sql('SELECT guests.name, guests.username, guests.last_seen, guests.human_verified_at, EXISTS(SELECT 1 FROM blocked WHERE guest=?) AS blocked, EXISTS(SELECT 1 FROM allowlist WHERE guest=?) AS allowed FROM (SELECT ? AS id) LEFT JOIN guests ON guests.id=?'),
     getTurnstile: sql('SELECT challenge_hash,expires,verified_at,last_prompt_at,prompt_message_id FROM turnstile_challenges WHERE guest=? AND expires>?'),
     getTurnstileByHash: sql('SELECT guest,challenge_hash,expires,verified_at,last_prompt_at,prompt_message_id FROM turnstile_challenges WHERE challenge_hash=? AND expires>?'),
@@ -157,6 +166,13 @@ function openNodeStore(file) {
       const changed = statements.unverifyGuest.run(id).changes;
       statements.unverifyChallenge.run(id);
       return changed > 0;
+    },
+    async rememberUsername(id, username, now) {
+      statements.rememberUsernameDelete.run(id, username);
+      statements.rememberUsername.run(username, id, now);
+    },
+    async findGuestByUsername(username) {
+      return statements.findByUsername.get(username)?.guest ?? null;
     },
     async guestInfo(id) { return statements.guestInfo.get(id, id, id, id) || null; },
     async getTurnstileChallenge(guestId, now) {

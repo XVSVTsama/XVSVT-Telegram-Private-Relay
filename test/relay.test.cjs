@@ -508,3 +508,30 @@ test('owner manages allowlist, blocklist, verify ttl and owner help', async t =>
   await ctx.send(a, '/help4owner');
   assert.doesNotMatch(ctx.last.text || '', /管理员命令/);
 });
+
+test('owner commands resolve @username, refreshed when the guest messages', async t => {
+  const ctx = mock(t, false, username, {
+    captchaMode: 'turnstile', verificationUrl: 'https://relay.example.com',
+  });
+  await ctx.bind();
+  await ctx.send(owner, '/allow @nobody_here');
+  assert.match(ctx.last.text, /未知用户名 @nobody_here/);
+  await ctx.relay.handle(ctx.message(a, 'hello', null,
+    { from: { id: a, first_name: 'guest', username: 'Guest_Name' } }));
+  await ctx.send(owner, '/allow @guest_name');
+  assert.match(ctx.last.text, /已加入白名单：@guest_name（202）/);
+  await ctx.send(a, 'direct');
+  assert.equal(ctx.last.method, 'copyMessage');
+  // Rename: the mapping follows the guest's next message.
+  await ctx.relay.handle(ctx.message(a, 'renamed', null,
+    { from: { id: a, first_name: 'guest', username: 'new_name' } }));
+  await ctx.send(owner, '/guest @guest_name');
+  assert.match(ctx.last.text, /未知用户名 @guest_name/);
+  await ctx.send(owner, '/guest @new_name');
+  assert.match(ctx.last.text, /访客 @new_name（202）/);
+  assert.match(ctx.last.text, /白名单：是/);
+  await ctx.send(owner, '/block @new_name');
+  assert.match(ctx.last.text, /已屏蔽访客 @new_name（202）/);
+  await ctx.send(owner, '/unblock @new_name');
+  assert.match(ctx.last.text, /已解除屏蔽：@new_name（202）/);
+});
