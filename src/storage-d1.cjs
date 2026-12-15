@@ -117,19 +117,17 @@ function openD1Store(db) {
       ]);
       return (results[0]?.meta?.changes ?? 0) > 0;
     },
-    async rememberUsername(id, username, now) {
-      await db.batch([
-        db.prepare('DELETE FROM usernames WHERE guest=? AND username<>?').bind(id, username),
-        db.prepare(
-          'INSERT INTO usernames(username,guest,updated) VALUES(?,?,?) ' +
-          'ON CONFLICT(username) DO UPDATE SET guest=excluded.guest,updated=excluded.updated ' +
-          'WHERE usernames.guest<>excluded.guest',
-        ).bind(username, id, now),
-      ]);
+    async rememberUsername(id, name, username, now) {
+      await run(
+        'INSERT INTO guests(id,name,username,last_seen,last_message) VALUES(?,?,?,?,NULL) ' +
+        'ON CONFLICT(id) DO UPDATE SET name=excluded.name,username=excluded.username ' +
+        'WHERE guests.username IS NOT excluded.username OR guests.name IS NOT excluded.name',
+        id, name, username, now);
     },
     async findGuestByUsername(username) {
-      const row = await first('SELECT guest FROM usernames WHERE username=?', username);
-      return row?.guest ?? null;
+      const row = await first(
+        'SELECT id FROM guests WHERE lower(username)=?', username);
+      return row?.id ?? null;
     },
     async guestInfo(id) {
       return first(

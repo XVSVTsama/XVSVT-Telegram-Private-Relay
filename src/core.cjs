@@ -202,7 +202,7 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
     if (!admin) {
       const username = guestUsername(m.from);
       if (username && /^[A-Za-z0-9_]{5,32}$/.test(username)) {
-        await store.rememberUsername(id, username.toLowerCase(), now());
+        await store.rememberUsername(id, guestName(m.from), username, now());
       }
     }
     if (!admin && captchaMode === 'off') {
