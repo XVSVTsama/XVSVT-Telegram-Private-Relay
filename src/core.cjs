@@ -10,7 +10,7 @@ const TTL = 30 * 24 * HOUR;
 const content = ['text', 'photo', 'video', 'animation', 'audio', 'document', 'voice',
   'video_note', 'sticker', 'location', 'venue', 'contact', 'dice', 'poll'];
 const adminHelp = '你是管理员。可引用来信回复，也可用回复键盘切换访客后直接发送。引用来信发送 /block 屏蔽，/unblock 解除。发送 /list 显示用户列表。回复关联保留 30 天。';
-const guestHelp = '直接发消息即可联系管理员，回复会送到这里。管理员能看到你的昵称和 Telegram ID。支持文字、Emoji、照片、视频、GIF、语音、音频、文件、贴纸、视频留言、位置、联系人、骰子和投票。';
+const guestHelp = '直接发消息即可联系管理员，回复会送到这里。管理员能看到你的昵称、用户名（如有）和 Telegram ID。支持文字、Emoji、照片、视频、GIF、语音、音频、文件、贴纸、视频留言、位置、联系人、骰子和投票。';
 const guestVerified = '验证成功。' + guestHelp + '验证前发送的内容不会转交，如已发送请重新发送。';
 const ownerHelp = [
   '管理员命令',
@@ -38,7 +38,7 @@ const ownerHelp = [
   '',
   '【数据库】',
   '/resetdb 全数据库清理（需再发 /resetdb confirm 确认）',
-  '清空访客、关联、黑白名单与验证记录，保留管理员绑定',
+  '清空访客、消息记录、分组、关联、黑白名单与验证记录，并删除聊天消息，保留管理员绑定',
   '',
   '【其他】',
   '/webapp 打开 Web App 伪聊天界面',
@@ -192,7 +192,7 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
     const issued = await store.createTurnstileChallenge(
       id, challengeHash, current + CHALLENGE_TTL, current, CHALLENGE_PROMPT_COOLDOWN);
     if (!issued) return;
-    const sent = await tell(id, '请先完成 Cloudflare 人机验证，再发送需要转交的消息（链接 10 分钟内有效）。', {
+    const sent = await tell(id, '请先完成 Cloudflare 人机验证，验证后即可发送消息联系管理员（链接 10 分钟内有效）。', {
       inline_keyboard: [[{ text: '开始 Cloudflare 人机验证', url: verificationUrl + '/verify#' + token }]],
     });
     if (Number.isSafeInteger(sent?.message_id)) {
@@ -214,9 +214,10 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
       const start = text.match(/^\/start(?:@([a-zA-Z0-9_]+))?\s+([a-zA-Z0-9_-]{32})$/i);
       const usernameMatches = start && (!start[1] || start[1].toLowerCase() === botUsername);
       if (usernameMatches && await store.claimInvite(id, await digest(start[2]), now())) {
-        await tell(id, '管理员绑定成功。' + adminHelp);
+        await tell(id, '管理员绑定成功。' + (webAppUrl
+          ? '发送 /webapp 打开访客消息界面，/help4owner 查看命令。' : adminHelp));
       } else {
-        await tell(id, '暂未开放收件，消息未转交。请稍后再试。');
+        await tell(id, '管理员尚未绑定，消息未转交。请稍后再试。');
       }
       return;
     }
@@ -303,7 +304,9 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
       if (admin && command[1].toLowerCase() === 'list') {
         await tell(id, '用户列表已显示。', await keyboardFor(selected));
       } else {
-        await tell(id, admin ? adminHelp : guestHelp, admin ? await keyboardFor(selected) : undefined);
+        await tell(id, admin ? (webAppUrl
+          ? '你是管理员。访客消息在 Web App 中查看与回复，发送 /webapp 打开；命令仍可在此使用，发送 /help4owner 查看。'
+          : adminHelp) : guestHelp, admin ? await keyboardFor(selected) : undefined);
       }
       return;
     }
@@ -313,7 +316,7 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
       if (chosen && Number.isSafeInteger(Number(chosen)) &&
           await store.knownGuest(Number(chosen), now() - TTL)) {
         await store.setActive(Number(chosen));
-        await tell(id, '已切换到访客 ' + chosen + '。之后直接发送的文字会发给该访客。', await keyboardFor(Number(chosen)));
+        await tell(id, '已切换到访客 ' + chosen + '。之后直接发送的消息会发给该访客。', await keyboardFor(Number(chosen)));
         return;
       }
       if (/^(?:沟通|切换)：/.test(text)) {
@@ -422,7 +425,7 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
       if ((target = await resolveArg('unverify')) !== null) {
         if (!target.unknown) {
           await reply(await store.unverify(target.id)
-            ? '已撤销 ' + target.label + ' 的验证状态，下次发消息需重新验证。'
+            ? '已撤销 ' + target.label + ' 的验证状态，如不在白名单，下次发消息需重新验证。'
             : target.label + ' 没有可撤销的验证状态。');
         }
         return;
@@ -461,7 +464,7 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
           }
         }
         await tell(id, '全数据库清理完成，已归零：' + detail +
-          '。聊天消息已删除。', await keyboardFor(null));
+          '。可达的聊天消息已删除。', await keyboardFor(null));
         return;
       }
       if ((target = await resolveArg('guest')) !== null) {
@@ -490,7 +493,7 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
 
     if (!content.some(key => m[key] != null)) {
       if (m.paid_media || m.invoice || m.story || m.giveaway) {
-        await tell(id, '此类消息无法转交，请发送文字或普通媒体。');
+        await tell(id, '此类消息无法转交，请发送文字、照片等普通消息。');
       }
       return;
     }
@@ -572,13 +575,13 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
             Number.isInteger(fallbackError?.code) ? fallbackError.code : 'TRANSPORT');
           if (fallbackError.code === 401) throw fallbackError;
           const detail = fallbackError.code === 403 ? '对方目前无法接收消息。' :
-            fallbackError.code === 400 ? '此消息无法转交，试试普通文字或媒体。' : '暂时无法确认送达，请稍后核对。';
+            fallbackError.code === 400 ? '此消息无法转交，试试发送文字、照片等普通消息。' : '暂时无法确认送达，请稍后核对。';
           await tell(id, detail);
           return;
         }
       } else {
         const detail = error.code === 403 ? '对方目前无法接收消息。' :
-          error.code === 400 ? '此消息无法转交，试试普通文字或媒体。' : '暂时无法确认送达，请稍后核对。';
+          error.code === 400 ? '此消息无法转交，试试发送文字、照片等普通消息。' : '暂时无法确认送达，请稍后核对。';
         await tell(id, detail);
         return;
       }

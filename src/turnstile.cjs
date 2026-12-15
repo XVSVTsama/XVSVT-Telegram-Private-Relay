@@ -101,7 +101,7 @@ h1{margin:0 0 10px;font-size:1.45rem}p{color:#4d5b72}.widget{min-height:68px;mar
 <body>
 <main>
 <h1>请完成 Cloudflare 人机验证</h1>
-<p>验证通过后，请返回 Telegram，重新发送你希望转交给管理员的消息。</p>
+<p>验证通过后，请返回 Telegram 发送消息联系管理员。验证前发送的内容不会转交，如已发送请重新发送。</p>
 <div id="turnstile" class="widget"></div>
 <div id="status" role="status" aria-live="polite">正在准备验证…</div>
 </main>
@@ -131,7 +131,7 @@ window.turnstile.render('#turnstile', {
       });
       const result = await response.json();
       if (response.ok && result.ok === true) {
-        status.textContent = '验证成功。请返回 Telegram 并重新发送刚才的内容。';
+        status.textContent = '验证成功。请返回 Telegram 发送消息；验证前发送的内容如需转交请重新发送。';
       } else {
         failures += 1;
         showError(result.message || '验证失败或已过期，请返回 Telegram 重新发起验证。');

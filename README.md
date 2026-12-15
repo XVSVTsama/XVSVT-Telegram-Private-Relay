@@ -5,7 +5,7 @@
 <h1 align="center">XVSVT Telegram Private Relay</h1>
 
 <p align="center">
-  用 Telegram 私聊接待访客，再用回复键盘切换沟通对象。
+  用 Telegram 私聊接待访客，管理员在 Web App 或回复键盘中切换沟通对象。
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
   <a href="README_EN.md">English</a>
 </p>
 
-**这是一个可运行在你自己的 Linux 设备或 Cloudflare Workers 上的双向私聊机器人。** 访客私聊 Bot，管理员在一对一管理聊天里查看消息。你可以引用消息回复，也可以在回复键盘中选择访客，再直接发送文字或媒体。
+**这是一个可运行在你自己的 Linux 设备或 Cloudflare Workers 上的双向私聊机器人。** 访客私聊 Bot；Workers 版管理员在 Web App 伪聊天界面查看与回复访客消息，Node 版管理员在一对一管理聊天里引用来信回复，或用回复键盘选择访客后直接发送。
 
 两个运行时共用同一套路由核心，运行时没有 npm 依赖。Node 版状态保存在本机 SQLite，Workers 版保存在 Cloudflare D1。GitHub Actions 使用模拟 Bot API 的测试，不连接 Telegram。
 
@@ -32,7 +32,7 @@
 
 Telegram 官方 Bot API 的 [copyMessage](https://core.telegram.org/bots/api#copymessage) 支持回复键盘和原生回复参数。
 
-## 回复键盘
+## 回复键盘（Node 版）
 
 1. 访客给 Bot 发消息后，你会在管理聊天里看到内容和回复键盘。
 2. 点“沟通：姓名（ID）”选择当前访客，然后直接发送消息。要切换到其他人时，点另一位访客的按钮。
