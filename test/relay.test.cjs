@@ -446,3 +446,18 @@ test('guest voice falls back to sendVoice when copyMessage is rejected', async t
   assert.equal(ctx.last.chat_id, owner);
   assert.equal(ctx.last.voice, 'voice-file');
 });
+
+test('admin can hide the guest list keyboard and bring it back with /list', async t => {
+  const ctx = mock(t);
+  await ctx.bind();
+  await ctx.send(a, 'hello');
+  assert.ok(ctx.last.reply_markup.keyboard.flat()
+    .some(button => button.text === '隐藏用户列表'));
+  await ctx.send(owner, '隐藏用户列表');
+  assert.equal(ctx.last.method, 'sendMessage');
+  assert.deepEqual(ctx.last.reply_markup, { remove_keyboard: true });
+  await ctx.send(owner, '/list');
+  assert.equal(ctx.last.method, 'sendMessage');
+  assert.ok(ctx.last.reply_markup.keyboard.flat()
+    .some(button => button.text.includes('（202）')));
+});

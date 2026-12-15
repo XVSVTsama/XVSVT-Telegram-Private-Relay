@@ -8,7 +8,7 @@ const CHALLENGE_PROMPT_COOLDOWN = 5000;
 const TTL = 30 * 24 * HOUR;
 const content = ['text', 'photo', 'video', 'animation', 'audio', 'document', 'voice',
   'video_note', 'sticker', 'location', 'venue', 'contact', 'dice', 'poll'];
-const adminHelp = '你是管理员。可引用来信回复，也可用回复键盘切换访客后直接发送。引用来信发送 /block 屏蔽，/unblock 解除。回复关联保留 30 天。';
+const adminHelp = '你是管理员。可引用来信回复，也可用回复键盘切换访客后直接发送。引用来信发送 /block 屏蔽，/unblock 解除。发送 /list 显示用户列表。回复关联保留 30 天。';
 const guestHelp = '直接发消息即可联系管理员，回复会送到这里。管理员能看到你的昵称和 Telegram ID。支持文字、照片、语音和文件。';
 const guestVerified = '验证成功。' + guestHelp + '请重新发送刚才的内容，消息才会转交给管理员。';
 
@@ -78,6 +78,7 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
       return [{ text: prefix + Array.from(row.name).slice(0, Math.max(1, 64 - Array.from(prefix + suffix).length)).join('') + suffix }];
     });
     keyboard.push(selected ? [{ text: '刷新用户列表' }, { text: '取消当前用户' }] : [{ text: '刷新用户列表' }]);
+    keyboard.push([{ text: '隐藏用户列表' }]);
     return {
       keyboard,
       resize_keyboard: true,
@@ -211,9 +212,13 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
         }
       }
     }
-    const command = text.match(/^\/(start|help)(?:@([a-zA-Z0-9_]+))?(?:\s|$)/i);
+    const command = text.match(/^\/(start|help|list)(?:@([a-zA-Z0-9_]+))?(?:\s|$)/i);
     if (command && (!command[2] || command[2].toLowerCase() === botUsername)) {
-      await tell(id, admin ? adminHelp : guestHelp, admin ? await keyboardFor(selected) : undefined);
+      if (admin && command[1].toLowerCase() === 'list') {
+        await tell(id, '用户列表已显示。', await keyboardFor(selected));
+      } else {
+        await tell(id, admin ? adminHelp : guestHelp, admin ? await keyboardFor(selected) : undefined);
+      }
       return;
     }
 
@@ -236,6 +241,10 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
       }
       if (text === '刷新用户列表') {
         await tell(id, '用户列表已刷新。', await keyboardFor(selected));
+        return;
+      }
+      if (text === '隐藏用户列表') {
+        await tell(id, '用户列表已隐藏。发送 /list 重新显示。', { remove_keyboard: true });
         return;
       }
     }
