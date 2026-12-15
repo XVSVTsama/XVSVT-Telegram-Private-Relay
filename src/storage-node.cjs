@@ -19,7 +19,7 @@ function openNodeStore(file) {
     'CREATE INDEX IF NOT EXISTS guests_last_seen ON guests(last_seen DESC, id DESC);' +
     'CREATE TABLE IF NOT EXISTS verification_challenges (guest INTEGER PRIMARY KEY, answer INTEGER NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, verified_at INTEGER, last_prompt_at INTEGER);' +
     'CREATE INDEX IF NOT EXISTS verification_challenges_expiry ON verification_challenges(expires);' +
-    'CREATE TABLE IF NOT EXISTS turnstile_challenges (guest INTEGER PRIMARY KEY, challenge_hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, verified_at INTEGER, last_prompt_at INTEGER);' +
+    'CREATE TABLE IF NOT EXISTS turnstile_challenges (guest INTEGER PRIMARY KEY, challenge_hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, verified_at INTEGER, last_prompt_at INTEGER, prompt_message_id INTEGER);' +
     'CREATE INDEX IF NOT EXISTS turnstile_challenges_expiry ON turnstile_challenges(expires);' +
     'CREATE INDEX IF NOT EXISTS turnstile_challenges_hash ON turnstile_challenges(challenge_hash);',
   );
@@ -29,6 +29,10 @@ function openNodeStore(file) {
   }
   if (!guestColumns.some(column => column.name === 'human_verified_at')) {
     db.exec('ALTER TABLE guests ADD COLUMN human_verified_at INTEGER');
+  }
+  const turnstileColumns = db.prepare('PRAGMA table_info(turnstile_challenges)').all();
+  if (!turnstileColumns.some(column => column.name === 'prompt_message_id')) {
+    db.exec('ALTER TABLE turnstile_challenges ADD COLUMN prompt_message_id INTEGER');
   }
   const stateColumns = db.prepare('PRAGMA table_info(state)').all();
   if (!stateColumns.some(column => column.name === 'active_guest')) {
@@ -78,10 +82,11 @@ function openNodeStore(file) {
     completeChallenge: sql('UPDATE verification_challenges SET expires=?, verified_at=? WHERE guest=? AND expires>? AND verified_at IS NULL AND attempts<5'),
     consumeVerified: sql('DELETE FROM verification_challenges WHERE guest=? AND expires>? AND verified_at IS NOT NULL'),
     humanVerified: sql('SELECT 1 AS found FROM guests WHERE id=? AND human_verified_at IS NOT NULL'),
-    getTurnstile: sql('SELECT challenge_hash,expires,verified_at,last_prompt_at FROM turnstile_challenges WHERE guest=? AND expires>?'),
-    getTurnstileByHash: sql('SELECT guest,challenge_hash,expires,verified_at,last_prompt_at FROM turnstile_challenges WHERE challenge_hash=? AND expires>?'),
-    createTurnstile: sql('INSERT INTO turnstile_challenges(guest,challenge_hash,expires,verified_at,last_prompt_at) VALUES(?,?,?,NULL,?) ON CONFLICT(guest) DO UPDATE SET challenge_hash=excluded.challenge_hash,expires=excluded.expires,verified_at=NULL,last_prompt_at=excluded.last_prompt_at WHERE turnstile_challenges.expires<=? OR (turnstile_challenges.verified_at IS NULL AND (turnstile_challenges.last_prompt_at IS NULL OR turnstile_challenges.last_prompt_at<=?)) RETURNING guest'),
+    getTurnstile: sql('SELECT challenge_hash,expires,verified_at,last_prompt_at,prompt_message_id FROM turnstile_challenges WHERE guest=? AND expires>?'),
+    getTurnstileByHash: sql('SELECT guest,challenge_hash,expires,verified_at,last_prompt_at,prompt_message_id FROM turnstile_challenges WHERE challenge_hash=? AND expires>?'),
+    createTurnstile: sql('INSERT INTO turnstile_challenges(guest,challenge_hash,expires,verified_at,last_prompt_at) VALUES(?,?,?,NULL,?) ON CONFLICT(guest) DO UPDATE SET challenge_hash=excluded.challenge_hash,expires=excluded.expires,verified_at=NULL,last_prompt_at=excluded.last_prompt_at,prompt_message_id=NULL WHERE turnstile_challenges.expires<=? OR (turnstile_challenges.verified_at IS NULL AND (turnstile_challenges.last_prompt_at IS NULL OR turnstile_challenges.last_prompt_at<=?)) RETURNING guest'),
     completeTurnstile: sql('UPDATE turnstile_challenges SET verified_at=? WHERE challenge_hash=? AND expires>? AND verified_at IS NULL'),
+    setTurnstilePrompt: sql('UPDATE turnstile_challenges SET prompt_message_id=? WHERE guest=? AND challenge_hash=?'),
     consumeTurnstileGuest: sql('INSERT INTO guests(id,name,username,last_seen,last_message,human_verified_at) SELECT ?,?,?,?,NULL,? WHERE EXISTS(SELECT 1 FROM turnstile_challenges WHERE guest=? AND expires>? AND verified_at IS NOT NULL) ON CONFLICT(id) DO UPDATE SET name=excluded.name,username=excluded.username,last_seen=excluded.last_seen,human_verified_at=COALESCE(guests.human_verified_at,excluded.human_verified_at)'),
     consumeTurnstileDelete: sql('DELETE FROM turnstile_challenges WHERE guest=? AND expires>? AND verified_at IS NOT NULL'),
   };
@@ -131,6 +136,7 @@ function openNodeStore(file) {
       return row ? {
         challengeHash: row.challenge_hash, expires: row.expires,
         verifiedAt: row.verified_at, lastPromptAt: row.last_prompt_at,
+        promptMessageId: row.prompt_message_id,
       } : null;
     },
     async getTurnstileChallengeByHash(challengeHash, now) {
@@ -138,11 +144,15 @@ function openNodeStore(file) {
       return row ? {
         guest: row.guest, challengeHash: row.challenge_hash, expires: row.expires,
         verifiedAt: row.verified_at, lastPromptAt: row.last_prompt_at,
+        promptMessageId: row.prompt_message_id,
       } : null;
     },
     async createTurnstileChallenge(guestId, challengeHash, expires, now, cooldownMs) {
       return !!statements.createTurnstile.get(
         guestId, challengeHash, expires, now, now, now - cooldownMs);
+    },
+    async setTurnstilePromptMessage(guestId, challengeHash, messageId) {
+      statements.setTurnstilePrompt.run(messageId, guestId, challengeHash);
     },
     async completeTurnstileChallenge(challengeHash, now) {
       return statements.completeTurnstile.run(now, challengeHash, now).changes > 0;

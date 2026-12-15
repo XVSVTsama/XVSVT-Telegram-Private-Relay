@@ -83,31 +83,39 @@ function openD1Store(db) {
     },
     async getTurnstileChallenge(guestId, now) {
       const row = await first(
-        'SELECT challenge_hash,expires,verified_at,last_prompt_at ' +
+        'SELECT challenge_hash,expires,verified_at,last_prompt_at,prompt_message_id ' +
         'FROM turnstile_challenges WHERE guest=? AND expires>?', guestId, now);
       return row ? {
         challengeHash: row.challenge_hash, expires: row.expires,
         verifiedAt: row.verified_at, lastPromptAt: row.last_prompt_at,
+        promptMessageId: row.prompt_message_id,
       } : null;
     },
     async getTurnstileChallengeByHash(challengeHash, now) {
       const row = await first(
-        'SELECT guest,challenge_hash,expires,verified_at,last_prompt_at ' +
+        'SELECT guest,challenge_hash,expires,verified_at,last_prompt_at,prompt_message_id ' +
         'FROM turnstile_challenges WHERE challenge_hash=? AND expires>?', challengeHash, now);
       return row ? {
         guest: row.guest, challengeHash: row.challenge_hash, expires: row.expires,
         verifiedAt: row.verified_at, lastPromptAt: row.last_prompt_at,
+        promptMessageId: row.prompt_message_id,
       } : null;
     },
     async createTurnstileChallenge(guestId, challengeHash, expires, now, cooldownMs) {
       return !!await first(
         'INSERT INTO turnstile_challenges(guest,challenge_hash,expires,verified_at,last_prompt_at) ' +
         'VALUES(?,?,?,NULL,?) ON CONFLICT(guest) DO UPDATE SET challenge_hash=excluded.challenge_hash,' +
-        'expires=excluded.expires,verified_at=NULL,last_prompt_at=excluded.last_prompt_at ' +
+        'expires=excluded.expires,verified_at=NULL,last_prompt_at=excluded.last_prompt_at,' +
+        'prompt_message_id=NULL ' +
         'WHERE turnstile_challenges.expires<=? OR (turnstile_challenges.verified_at IS NULL AND ' +
         '(turnstile_challenges.last_prompt_at IS NULL OR turnstile_challenges.last_prompt_at<=?)) ' +
         'RETURNING guest',
         guestId, challengeHash, expires, now, now, now - cooldownMs);
+    },
+    async setTurnstilePromptMessage(guestId, challengeHash, messageId) {
+      await run(
+        'UPDATE turnstile_challenges SET prompt_message_id=? WHERE guest=? AND challenge_hash=?',
+        messageId, guestId, challengeHash);
     },
     async completeTurnstileChallenge(challengeHash, now) {
       const result = await run(

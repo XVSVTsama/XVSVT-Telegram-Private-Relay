@@ -239,6 +239,12 @@ test('turnstile verification gates new guests until completed in the browser', a
   assert.deepEqual(await complete.json(), { ok: true });
   assert.equal(verified[0].expectedHostname, 'relay.example.com');
   assert.equal(verified[0].expectedCdata, cdata);
+  const notice = ctx.calls.at(-2);
+  assert.equal(notice.method, 'sendMessage');
+  assert.equal(notice.chat_id, guest);
+  assert.match(notice.text, /^验证成功。/);
+  assert.match(notice.text, /请重新发送刚才的内容/);
+  assert.deepEqual(ctx.calls.at(-1), { method: 'deleteMessage', chat_id: guest, message_id: 901 });
 
   await ctx.post(ctx.message(guest, 'hello again'));
   assert.equal(ctx.calls.at(-1).method, 'copyMessage');

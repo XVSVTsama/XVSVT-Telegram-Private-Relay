@@ -3,7 +3,7 @@ import d1Store from './storage-d1.cjs';
 import telegram from './telegram.cjs';
 import turnstile from './turnstile.cjs';
 
-const { createRelay, TTL } = core;
+const { createRelay, TTL, guestVerified } = core;
 const { openD1Store } = d1Store;
 const { makeApi, validToken } = telegram;
 const { CHALLENGE_TOKEN_RE, createVerificationPage, hashChallengeToken, verifyTurnstileToken } = turnstile;
@@ -204,14 +204,25 @@ export function makeWorker({
         if (!valid) {
           return jsonResponse({ ok: false, message: '验证失败或令牌已过期，请重试。' }, 400);
         }
+        let completed;
         try {
-          const completed = await store.completeTurnstileChallenge(challengeHash, now());
-          if (completed) return jsonResponse({ ok: true });
-          return jsonResponse(
-            { ok: false, message: '验证链接已失效，请返回 Telegram 重新发起。' }, 410);
+          completed = await store.completeTurnstileChallenge(challengeHash, now());
         } catch {
           return jsonResponse({ ok: false, message: '暂时无法保存，请返回 Telegram 重新发起。' }, 503);
         }
+        if (!completed) {
+          return jsonResponse(
+            { ok: false, message: '验证链接已失效，请返回 Telegram 重新发起。' }, 410);
+        }
+        const call = makeCall(env.BOT_TOKEN);
+        await call('sendMessage', { chat_id: challenge.guest, text: guestVerified })
+          .catch(() => {});
+        if (Number.isSafeInteger(challenge.promptMessageId)) {
+          await call('deleteMessage', {
+            chat_id: challenge.guest, message_id: challenge.promptMessageId,
+          }).catch(() => {});
+        }
+        return jsonResponse({ ok: true });
       }
       if (request.method !== 'POST' || url.pathname !== '/telegram/webhook') {
         return new Response('not found\n', { status: 404 });

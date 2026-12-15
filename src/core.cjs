@@ -10,6 +10,7 @@ const content = ['text', 'photo', 'video', 'animation', 'audio', 'document', 'vo
   'video_note', 'sticker', 'location', 'venue', 'contact', 'dice', 'poll'];
 const adminHelp = '你是管理员。可引用来信回复，也可用回复键盘切换访客后直接发送。引用来信发送 /block 屏蔽，/unblock 解除。回复关联保留 30 天。';
 const guestHelp = '直接发消息即可联系管理员，回复会送到这里。管理员能看到你的昵称和 Telegram ID。支持文字、照片、语音和文件。';
+const guestVerified = '验证成功。' + guestHelp + '请重新发送刚才的内容，消息才会转交给管理员。';
 
 async function digest(value) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
@@ -99,9 +100,10 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
 
   async function tell(id, text, replyMarkup) {
     try {
-      await call('sendMessage', { chat_id: id, text, ...(replyMarkup ? { reply_markup: replyMarkup } : {}) });
+      return await call('sendMessage', { chat_id: id, text, ...(replyMarkup ? { reply_markup: replyMarkup } : {}) });
     } catch (error) {
       if (error.code === 401) throw error;
+      return null;
     }
   }
 
@@ -113,13 +115,23 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
 
   async function promptTurnstile(id) {
     const current = now();
+    const previous = await store.getTurnstileChallenge(id, current);
     const token = createChallengeToken();
+    const challengeHash = await hashChallengeToken(token);
     const issued = await store.createTurnstileChallenge(
-      id, await hashChallengeToken(token), current + CHALLENGE_TTL, current, CHALLENGE_PROMPT_COOLDOWN);
+      id, challengeHash, current + CHALLENGE_TTL, current, CHALLENGE_PROMPT_COOLDOWN);
     if (!issued) return;
-    await tell(id, '请先完成 Cloudflare 人机验证，再发送需要转交的消息（链接 10 分钟内有效）。', {
+    const sent = await tell(id, '请先完成 Cloudflare 人机验证，再发送需要转交的消息（链接 10 分钟内有效）。', {
       inline_keyboard: [[{ text: '开始 Cloudflare 人机验证', url: verificationUrl + '/verify#' + token }]],
     });
+    if (Number.isSafeInteger(sent?.message_id)) {
+      await store.setTurnstilePromptMessage(id, challengeHash, sent.message_id);
+    }
+    if (Number.isSafeInteger(previous?.promptMessageId) &&
+        previous.promptMessageId !== sent?.message_id) {
+      await call('deleteMessage', { chat_id: id, message_id: previous.promptMessageId })
+        .catch(() => {});
+    }
   }
 
   async function deliver(m, owner, state) {
@@ -353,4 +365,4 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
   return { handle, invite, status, cleanup };
 }
 
-module.exports = { createRelay, TTL, HOUR };
+module.exports = { createRelay, TTL, HOUR, guestVerified };
