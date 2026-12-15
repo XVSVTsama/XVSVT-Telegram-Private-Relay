@@ -17,6 +17,13 @@ function openNodeStore(file) {
     'CREATE TABLE IF NOT EXISTS blocked (guest INTEGER PRIMARY KEY);' +
     'CREATE TABLE IF NOT EXISTS allowlist (guest INTEGER PRIMARY KEY, created INTEGER NOT NULL);' +
     'DROP TABLE IF EXISTS usernames;' +
+    'CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, guest INTEGER NOT NULL, direction TEXT NOT NULL, type TEXT NOT NULL, text TEXT, file_id TEXT, guest_message_id INTEGER, owner_message_id INTEGER, created INTEGER NOT NULL);' +
+    'CREATE INDEX IF NOT EXISTS messages_guest ON messages(guest, id);' +
+    'CREATE INDEX IF NOT EXISTS messages_created ON messages(created);' +
+    'CREATE TABLE IF NOT EXISTS groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, icon TEXT, color TEXT, sort INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);' +
+    'CREATE TABLE IF NOT EXISTS group_members (group_id INTEGER NOT NULL, guest INTEGER NOT NULL, PRIMARY KEY (group_id, guest));' +
+    'CREATE INDEX IF NOT EXISTS group_members_guest ON group_members(guest);' +
+    'CREATE TABLE IF NOT EXISTS read_markers (guest INTEGER PRIMARY KEY, last_read_id INTEGER NOT NULL DEFAULT 0);' +
     'CREATE TABLE IF NOT EXISTS guests (id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT, last_seen INTEGER NOT NULL, last_message INTEGER);' +
     'CREATE INDEX IF NOT EXISTS guests_last_seen ON guests(last_seen DESC, id DESC);' +
     'CREATE TABLE IF NOT EXISTS verification_challenges (guest INTEGER PRIMARY KEY, answer INTEGER NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, verified_at INTEGER, last_prompt_at INTEGER);' +
@@ -42,6 +49,9 @@ function openNodeStore(file) {
   }
   if (!stateColumns.some(column => column.name === 'verify_ttl_days')) {
     db.exec('ALTER TABLE state ADD COLUMN verify_ttl_days INTEGER');
+  }
+  if (!stateColumns.some(column => column.name === 'notification_message_id')) {
+    db.exec('ALTER TABLE state ADD COLUMN notification_message_id INTEGER');
   }
   // Legacy backfill only while pre-links routes remain; scanning every link
   // on each startup would also resurrect guests already expired by last_seen.
@@ -105,6 +115,13 @@ function openNodeStore(file) {
     setTurnstilePrompt: sql('UPDATE turnstile_challenges SET prompt_message_id=? WHERE guest=? AND challenge_hash=?'),
     consumeTurnstileGuest: sql('INSERT INTO guests(id,name,username,last_seen,last_message,human_verified_at) SELECT ?,?,?,?,NULL,? WHERE EXISTS(SELECT 1 FROM turnstile_challenges WHERE guest=? AND expires>? AND verified_at IS NOT NULL) ON CONFLICT(id) DO UPDATE SET name=excluded.name,username=excluded.username,last_seen=excluded.last_seen,human_verified_at=COALESCE(guests.human_verified_at,excluded.human_verified_at)'),
     consumeTurnstileDelete: sql('DELETE FROM turnstile_challenges WHERE guest=? AND expires>? AND verified_at IS NOT NULL'),
+  };
+
+  const first = async (query, ...params) => db.prepare(query).get(...params) || null;
+  const all = async (query, ...params) => db.prepare(query).all(...params);
+  const run = async (query, ...params) => {
+    const result = db.prepare(query).run(...params);
+    return { meta: { changes: Number(result.changes) } };
   };
 
   const store = {
@@ -208,6 +225,116 @@ function openNodeStore(file) {
     },
     async findReverse(guest, original, cutoff) { return statements.reverse.get(guest, original, cutoff) || null; },
     async latestRef(guest, cutoff) { return statements.latest.get(guest, cutoff, guest, cutoff) || null; },
+    async recordMessage(message) {
+      const row = await first(
+        'INSERT INTO messages(guest,direction,type,text,file_id,guest_message_id,' +
+        'owner_message_id,created) VALUES(?,?,?,?,?,?,?,?) RETURNING id',
+        message.guest, message.direction, message.type, message.text || null,
+        message.fileId || null, message.guestMessageId || null,
+        message.ownerMessageId || null, message.created);
+      return row?.id ?? null;
+    },
+    async webGuests() {
+      return all(
+        'SELECT guests.id, guests.name, guests.username, guests.last_seen, ' +
+        'guests.human_verified_at, ' +
+        'EXISTS(SELECT 1 FROM blocked WHERE guest=guests.id) AS blocked, ' +
+        'EXISTS(SELECT 1 FROM allowlist WHERE guest=guests.id) AS allowed, ' +
+        '(SELECT COUNT(*) FROM messages WHERE guest=guests.id AND direction=\'in\' ' +
+        'AND id>COALESCE((SELECT last_read_id FROM read_markers WHERE guest=guests.id),0)) AS unread, ' +
+        '(SELECT text FROM messages WHERE guest=guests.id ORDER BY id DESC LIMIT 1) AS last_text, ' +
+        '(SELECT type FROM messages WHERE guest=guests.id ORDER BY id DESC LIMIT 1) AS last_type, ' +
+        '(SELECT created FROM messages WHERE guest=guests.id ORDER BY id DESC LIMIT 1) AS last_created, ' +
+        '(SELECT MAX(id) FROM messages WHERE guest=guests.id) AS last_message_id ' +
+        'FROM guests ORDER BY COALESCE(last_created, guests.last_seen) DESC');
+    },
+    async listGroups() {
+      return all('SELECT id,name,icon,color,sort FROM groups ORDER BY sort,id');
+    },
+    async listGroupMembers() {
+      return all('SELECT group_id,guest FROM group_members');
+    },
+    async listMessages(guest, beforeId, limit) {
+      const rows = beforeId
+        ? await all('SELECT * FROM messages WHERE guest=? AND id<? ORDER BY id DESC LIMIT ?',
+            guest, beforeId, limit)
+        : await all('SELECT * FROM messages WHERE guest=? ORDER BY id DESC LIMIT ?',
+            guest, limit);
+      return rows.reverse();
+    },
+    async messagesSince(guest, afterId) {
+      return all('SELECT * FROM messages WHERE guest=? AND id>? ORDER BY id LIMIT 200',
+        guest, afterId);
+    },
+    async getMessagesByIds(ids) {
+      if (!ids.length) return [];
+      return all('SELECT * FROM messages WHERE id IN (' +
+        ids.map(() => '?').join(',') + ') ORDER BY created,id', ...ids);
+    },
+    async getMessagesForGuests(guestIds) {
+      if (!guestIds.length) return [];
+      return all('SELECT * FROM messages WHERE guest IN (' +
+        guestIds.map(() => '?').join(',') + ') ORDER BY created,id LIMIT 1000', ...guestIds);
+    },
+    async deleteMessageRecords(ids) {
+      if (!ids.length) return 0;
+      const result = await run('DELETE FROM messages WHERE id IN (' +
+        ids.map(() => '?').join(',') + ')', ...ids);
+      return result.meta?.changes || 0;
+    },
+    async markRead(guest, upToId) {
+      await run(
+        'INSERT INTO read_markers(guest,last_read_id) VALUES(?,?) ' +
+        'ON CONFLICT(guest) DO UPDATE SET last_read_id=MAX(last_read_id,excluded.last_read_id)',
+        guest, upToId);
+    },
+    async createGroup(name, icon, color, now) {
+      const row = await first(
+        'INSERT INTO groups(name,icon,color,sort,created) VALUES(?,?,?,' +
+        '(SELECT COALESCE(MAX(sort),0)+1 FROM groups),?) RETURNING id',
+        name, icon || null, color || null, now);
+      return row?.id ?? null;
+    },
+    async updateGroup(id, name, icon, color) {
+      const result = await run(
+        'UPDATE groups SET name=?,icon=?,color=? WHERE id=?',
+        name, icon || null, color || null, id);
+      return (result.meta?.changes || 0) > 0;
+    },
+    async deleteGroup(id) {
+      await run('DELETE FROM group_members WHERE group_id=?', id);
+      const result = await run('DELETE FROM groups WHERE id=?', id);
+      return (result.meta?.changes || 0) > 0;
+    },
+    async reorderGroups(ids) {
+      for (const [index, id] of ids.entries()) {
+        await run('UPDATE groups SET sort=? WHERE id=?', index + 1, id);
+      }
+    },
+    async setGroupMember(groupId, guest, member) {
+      if (member) {
+        await run('INSERT OR IGNORE INTO group_members VALUES(?,?)', groupId, guest);
+      } else {
+        await run('DELETE FROM group_members WHERE group_id=? AND guest=?', groupId, guest);
+      }
+    },
+    async touchGuestMessage(id, messageId) {
+      await run('UPDATE guests SET last_message=? WHERE id=?', messageId, id);
+    },
+    async unreadSummary() {
+      return all(
+        'SELECT guests.id, guests.name, guests.username, COUNT(messages.id) AS unread ' +
+        'FROM guests JOIN messages ON messages.guest=guests.id AND messages.direction=\'in\' ' +
+        'AND messages.id>COALESCE((SELECT last_read_id FROM read_markers ' +
+        'WHERE guest=guests.id),0) GROUP BY guests.id ORDER BY MAX(messages.id) DESC');
+    },
+    async getNotificationId() {
+      const row = await first('SELECT notification_message_id FROM state WHERE id=1');
+      return row?.notification_message_id ?? null;
+    },
+    async setNotificationId(id) {
+      await run('UPDATE state SET notification_message_id=? WHERE id=1', id);
+    },
     async resetTargets() {
       const chats = new Map();
       const bump = (id, maxId) => {
@@ -238,8 +365,9 @@ function openNodeStore(file) {
       return [...chats].map(([chatId, maxId]) => ({ chatId, maxId }));
     },
     async resetAll() {
-      const tables = ['guests', 'links', 'routes', 'blocked', 'allowlist',
-        'verification_challenges', 'turnstile_challenges'];
+      const tables = ['guests', 'links', 'routes', 'blocked', 'allowlist', 'messages',
+        'groups', 'group_members', 'read_markers', 'verification_challenges',
+        'turnstile_challenges'];
       const counts = {};
       db.exec('BEGIN IMMEDIATE');
       try {
@@ -248,7 +376,7 @@ function openNodeStore(file) {
           db.exec('DELETE FROM ' + table);
         }
         db.exec('UPDATE state SET active_guest=NULL, verify_ttl_days=NULL, ' +
-          'invite=NULL, expires=NULL WHERE id=1');
+          'invite=NULL, expires=NULL, notification_message_id=NULL WHERE id=1');
         db.exec('COMMIT');
       } catch (error) {
         db.exec('ROLLBACK');

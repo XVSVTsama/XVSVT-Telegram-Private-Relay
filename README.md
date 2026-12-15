@@ -22,7 +22,7 @@
 ## 能做什么
 
 - 收发文字、Emoji、照片、视频、GIF、语音、音频、文件、贴纸、视频留言、位置、联系人、骰子和投票；支持 Telegram Bot API 允许复制的消息类型。
-- 访客消息直接显示在管理员聊天中，并附上显示名与 Telegram 用户 ID。
+- Workers 版访客消息进入管理员 Web App 伪聊天界面（发送 /webapp 打开）：自定义分组、未读角标、同步删除、三级选择导出、全部管理员操作；管理员聊天只保留一条自动刷新的未读汇总通知，全部已读后自动删除。
 - 访客下一次来信时更新回复键盘；最多列出 8 位近 30 天活跃且未屏蔽的访客。
 - 点击“沟通：姓名（ID）”后，可直接向该访客发送消息和媒体；每条消息都会引用该访客最近一条聊天消息。
 - 访客引用之前的消息时，Bot 会尽可能保留原生的双向引用关系。
@@ -55,6 +55,7 @@ Telegram 官方 Bot API 的 [copyMessage](https://core.telegram.org/bots/api#cop
 ├── src/core.cjs                 两个运行时共用的双向路由核心
 ├── src/captcha.cjs              Node 版算术验证题目
 ├── src/turnstile.cjs            Workers 版 Turnstile 验证页与核验
+├── src/webapp.cjs               管理员 Web App 界面与接口
 ├── src/storage-node.cjs         Node 版 SQLite 存储
 ├── src/storage-d1.cjs           Workers 版 D1 存储
 ├── src/relay.cjs                Node 版入口与邀请/状态命令

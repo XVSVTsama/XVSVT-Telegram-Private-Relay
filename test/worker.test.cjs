@@ -247,14 +247,16 @@ test('turnstile verification gates new guests until completed in the browser', a
   assert.deepEqual(ctx.calls.at(-1), { method: 'deleteMessage', chat_id: guest, message_id: 901 });
 
   await ctx.post(ctx.message(guest, 'hello again'));
-  assert.equal(ctx.calls.at(-1).method, 'copyMessage');
+  assert.equal(ctx.calls.at(-1).method, 'sendMessage');
   assert.equal(ctx.calls.at(-1).chat_id, owner);
+  assert.match(ctx.calls.at(-1).text, /1 条未读访客消息/);
   const row = ctx.env.DB.raw.prepare(
     'SELECT human_verified_at, last_seen FROM guests WHERE id=?').get(guest);
   assert.ok(row.human_verified_at > 0);
   await new Promise(resolve => setTimeout(resolve, 5));
   await ctx.post(ctx.message(guest, 'direct now'));
-  assert.equal(ctx.calls.at(-1).method, 'copyMessage');
+  assert.equal(ctx.calls.at(-1).method, 'editMessageText');
+  assert.match(ctx.calls.at(-1).text, /2 条未读访客消息/);
   assert.ok(ctx.env.DB.raw.prepare('SELECT last_seen FROM guests WHERE id=?')
     .get(guest).last_seen > row.last_seen);
 });
@@ -328,7 +330,8 @@ test('verification expires after the owner-set ttl', async t => {
   }), ctx.env);
   assert.equal(complete.status, 200);
   await ctx.post(ctx.message(guest, 'verified'));
-  assert.equal(ctx.calls.at(-1).method, 'copyMessage');
+  assert.equal(ctx.calls.at(-1).method, 'sendMessage');
+  assert.match(ctx.calls.at(-1).text, /未读访客消息/);
   await ctx.post(ctx.message(owner, '/verify_ttl 1'));
   assert.match(ctx.calls.at(-1).text, /已设为 1 天/);
   current += 2 * 24 * 3600000;

@@ -2,11 +2,13 @@ import core from './core.cjs';
 import d1Store from './storage-d1.cjs';
 import telegram from './telegram.cjs';
 import turnstile from './turnstile.cjs';
+import webapp from './webapp.cjs';
 
 const { createRelay, TTL, guestVerified } = core;
 const { openD1Store } = d1Store;
 const { makeApi, validToken } = telegram;
 const { CHALLENGE_TOKEN_RE, createVerificationPage, hashChallengeToken, verifyTurnstileToken } = turnstile;
+const { handleWebApp } = webapp;
 
 const validSecret = secret => /^[A-Za-z0-9_-]{16,256}$/.test(secret || '');
 const validHostname = hostname => typeof hostname === 'string' && hostname.length <= 253 &&
@@ -133,6 +135,8 @@ export function makeWorker({
       ownerId,
       captchaMode,
       verificationUrl: captchaMode === 'turnstile' ? `https://${env.TURNSTILE_HOSTNAME}` : '',
+      webAppUrl: validHostname(env.TURNSTILE_HOSTNAME)
+        ? `https://${env.TURNSTILE_HOSTNAME}/app` : '',
       now,
       log: (...entries) => logger.info(...entries),
     });
@@ -145,6 +149,21 @@ export function makeWorker({
       const url = new URL(request.url);
       if (request.method === 'GET' && url.pathname === '/health') {
         return new Response('ok\n', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      }
+      if (url.pathname === '/app' || url.pathname.startsWith('/app/api/')) {
+        const ownerId = Number(env.OWNER_ID);
+        if (!validToken(env.BOT_TOKEN) || !Number.isSafeInteger(ownerId) || !env.DB) {
+          return jsonResponse({ ok: false }, 503);
+        }
+        return handleWebApp(request, {
+          store: openD1Store(env.DB),
+          call: makeCall(env.BOT_TOKEN),
+          botToken: env.BOT_TOKEN,
+          ownerId,
+          webAppUrl: validHostname(env.TURNSTILE_HOSTNAME)
+            ? `https://${env.TURNSTILE_HOSTNAME}/app` : '',
+          now,
+        });
       }
       if (url.pathname === '/verify') {
         if (request.method !== 'GET') return new Response('method not allowed\n', { status: 405 });

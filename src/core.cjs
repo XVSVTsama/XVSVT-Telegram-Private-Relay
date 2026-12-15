@@ -1,4 +1,5 @@
 'use strict';
+const { refreshNotification } = require('./webapp.cjs');
 const { createArithmeticChallenge } = require('./captcha.cjs');
 const { createChallengeToken, hashChallengeToken } = require('./turnstile.cjs');
 
@@ -40,6 +41,7 @@ const ownerHelp = [
   '清空访客、关联、黑白名单与验证记录，保留管理员绑定',
   '',
   '【其他】',
+  '/webapp 打开 Web App 伪聊天界面',
   '/help4owner 本说明',
   '/start、/help 显示管理员说明与用户列表',
   '回复关联保留 30 天',
@@ -63,6 +65,24 @@ function guestName(from) {
   return Array.from(name || '访客').slice(0, 24).join('');
 }
 
+function messageContent(m) {
+  const media = [
+    ['photo', Array.isArray(m.photo) ? m.photo.at(-1) : null],
+    ['video', m.video], ['animation', m.animation], ['audio', m.audio],
+    ['voice', m.voice], ['document', m.document], ['sticker', m.sticker],
+    ['video_note', m.video_note],
+  ].find(([, value]) => value?.file_id);
+  if (media) {
+    return { type: media[0], text: m.caption || null, fileId: media[1].file_id };
+  }
+  if (m.location) return { type: 'location', text: m.location.latitude + ',' + m.location.longitude };
+  if (m.venue) return { type: 'venue', text: m.venue.title + ' ' + (m.venue.address || '') };
+  if (m.contact) return { type: 'contact', text: [m.contact.first_name, m.contact.last_name, m.contact.phone_number].filter(Boolean).join(' ') };
+  if (m.dice) return { type: 'dice', text: m.dice.emoji + ' ' + m.dice.value };
+  if (m.poll) return { type: 'poll', text: m.poll.question };
+  return { type: 'text', text: m.text || null };
+}
+
 function guestUsername(from) {
   return typeof from.username === 'string' ? from.username.slice(0, 64) : null;
 }
@@ -73,7 +93,7 @@ function guestUsername(from) {
  * pieces without duplicating routing behaviour.
  */
 function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot', ownerId = null,
-  captchaMode = 'local', verificationUrl = '', log = () => {} }) {
+  captchaMode = 'local', verificationUrl = '', webAppUrl = '', log = () => {} }) {
   if (captchaMode !== 'local' && captchaMode !== 'off' && captchaMode !== 'turnstile') {
     throw new Error('CAPTCHA_MODE');
   }
@@ -309,6 +329,16 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
         await tell(id, '用户列表已刷新。', await keyboardFor(selected));
         return;
       }
+      if (text === '/webapp') {
+        if (webAppUrl) {
+          await tell(id, '打开 Web App 管理访客消息：', {
+            inline_keyboard: [[{ text: '打开访客消息', web_app: { url: webAppUrl } }]],
+          });
+        } else {
+          await reply('Web App 未配置。');
+        }
+        return;
+      }
       if (text === '隐藏用户列表') {
         await tell(id, '用户列表已隐藏。发送 /list 重新显示。', { remove_keyboard: true });
         return;
@@ -408,7 +438,9 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
         const counts = await store.resetAll();
         const labels = {
           guests: '访客', links: '消息关联', routes: '旧关联', blocked: '黑名单',
-          allowlist: '白名单', verification_challenges: '算术验证',
+          allowlist: '白名单', messages: '消息记录', groups: '分组',
+          group_members: '分组成员', read_markers: '已读标记',
+          verification_challenges: '算术验证',
           turnstile_challenges: '人机验证', processed_updates: '已处理更新',
         };
         const detail = Object.entries(counts)
@@ -461,6 +493,18 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
         await tell(id, '此类消息无法转交，请发送文字或普通媒体。');
       }
       return;
+    }
+
+    if (!admin && webAppUrl) {
+      // Web App mode: guest messages live in the Web App only. The owner
+      // chat keeps a single auto-refreshing unread summary notification.
+      await store.recordMessage({
+        guest: id, direction: 'in', ...messageContent(m),
+        guestMessageId: m.message_id, ownerMessageId: null, created: now(),
+      });
+      await refreshNotification({ store, call, ownerId: owner, webAppUrl })
+        .catch(() => {});
+      return { touch: [m.message_id, id] };
     }
 
     const args = { from_chat_id: id, message_id: m.message_id, chat_id: owner };
@@ -540,6 +584,14 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
       }
     }
     if (copied?.message_id > 0) {
+      await store.recordMessage({
+        guest: admin ? target.guest : id,
+        direction: admin ? 'out' : 'in',
+        ...messageContent(m),
+        guestMessageId: admin ? copied.message_id : m.message_id,
+        ownerMessageId: admin ? m.message_id : copied.message_id,
+        created: now(),
+      }).catch(() => {});
       // Link, active guest, and last-message updates commit with the update
       // claim in one store batch instead of three separate round trips.
       return admin
@@ -575,4 +627,4 @@ function createRelay({ store, call, now = Date.now, botUsername = 'telegrambot',
   return { handle, invite, status, cleanup };
 }
 
-module.exports = { createRelay, TTL, HOUR, guestVerified };
+module.exports = { createRelay, TTL, HOUR, guestVerified, messageContent };

@@ -238,6 +238,117 @@ function openD1Store(db) {
         guest, cutoff,
       );
     },
+    async recordMessage(message) {
+      const row = await first(
+        'INSERT INTO messages(guest,direction,type,text,file_id,guest_message_id,' +
+        'owner_message_id,created) VALUES(?,?,?,?,?,?,?,?) RETURNING id',
+        message.guest, message.direction, message.type, message.text || null,
+        message.fileId || null, message.guestMessageId || null,
+        message.ownerMessageId || null, message.created);
+      return row?.id ?? null;
+    },
+    async webGuests() {
+      return all(
+        'SELECT guests.id, guests.name, guests.username, guests.last_seen, ' +
+        'guests.human_verified_at, ' +
+        'EXISTS(SELECT 1 FROM blocked WHERE guest=guests.id) AS blocked, ' +
+        'EXISTS(SELECT 1 FROM allowlist WHERE guest=guests.id) AS allowed, ' +
+        '(SELECT COUNT(*) FROM messages WHERE guest=guests.id AND direction=\'in\' ' +
+        'AND id>COALESCE((SELECT last_read_id FROM read_markers WHERE guest=guests.id),0)) AS unread, ' +
+        '(SELECT text FROM messages WHERE guest=guests.id ORDER BY id DESC LIMIT 1) AS last_text, ' +
+        '(SELECT type FROM messages WHERE guest=guests.id ORDER BY id DESC LIMIT 1) AS last_type, ' +
+        '(SELECT created FROM messages WHERE guest=guests.id ORDER BY id DESC LIMIT 1) AS last_created, ' +
+        '(SELECT MAX(id) FROM messages WHERE guest=guests.id) AS last_message_id ' +
+        'FROM guests ORDER BY COALESCE(last_created, guests.last_seen) DESC');
+    },
+    async listGroups() {
+      return all('SELECT id,name,icon,color,sort FROM groups ORDER BY sort,id');
+    },
+    async listGroupMembers() {
+      return all('SELECT group_id,guest FROM group_members');
+    },
+    async listMessages(guest, beforeId, limit) {
+      const rows = beforeId
+        ? await all('SELECT * FROM messages WHERE guest=? AND id<? ORDER BY id DESC LIMIT ?',
+            guest, beforeId, limit)
+        : await all('SELECT * FROM messages WHERE guest=? ORDER BY id DESC LIMIT ?',
+            guest, limit);
+      return rows.reverse();
+    },
+    async messagesSince(guest, afterId) {
+      return all('SELECT * FROM messages WHERE guest=? AND id>? ORDER BY id LIMIT 200',
+        guest, afterId);
+    },
+    async getMessagesByIds(ids) {
+      if (!ids.length) return [];
+      return all('SELECT * FROM messages WHERE id IN (' +
+        ids.map(() => '?').join(',') + ') ORDER BY created,id', ...ids);
+    },
+    async getMessagesForGuests(guestIds) {
+      if (!guestIds.length) return [];
+      return all('SELECT * FROM messages WHERE guest IN (' +
+        guestIds.map(() => '?').join(',') + ') ORDER BY created,id LIMIT 1000', ...guestIds);
+    },
+    async deleteMessageRecords(ids) {
+      if (!ids.length) return 0;
+      const result = await run('DELETE FROM messages WHERE id IN (' +
+        ids.map(() => '?').join(',') + ')', ...ids);
+      return result.meta?.changes || 0;
+    },
+    async markRead(guest, upToId) {
+      await run(
+        'INSERT INTO read_markers(guest,last_read_id) VALUES(?,?) ' +
+        'ON CONFLICT(guest) DO UPDATE SET last_read_id=MAX(last_read_id,excluded.last_read_id)',
+        guest, upToId);
+    },
+    async createGroup(name, icon, color, now) {
+      const row = await first(
+        'INSERT INTO groups(name,icon,color,sort,created) VALUES(?,?,?,' +
+        '(SELECT COALESCE(MAX(sort),0)+1 FROM groups),?) RETURNING id',
+        name, icon || null, color || null, now);
+      return row?.id ?? null;
+    },
+    async updateGroup(id, name, icon, color) {
+      const result = await run(
+        'UPDATE groups SET name=?,icon=?,color=? WHERE id=?',
+        name, icon || null, color || null, id);
+      return (result.meta?.changes || 0) > 0;
+    },
+    async deleteGroup(id) {
+      const results = await db.batch([
+        db.prepare('DELETE FROM group_members WHERE group_id=?').bind(id),
+        db.prepare('DELETE FROM groups WHERE id=?').bind(id),
+      ]);
+      return (results[1]?.meta?.changes ?? 0) > 0;
+    },
+    async reorderGroups(ids) {
+      await db.batch(ids.map((id, index) =>
+        db.prepare('UPDATE groups SET sort=? WHERE id=?').bind(index + 1, id)));
+    },
+    async setGroupMember(groupId, guest, member) {
+      if (member) {
+        await run('INSERT OR IGNORE INTO group_members VALUES(?,?)', groupId, guest);
+      } else {
+        await run('DELETE FROM group_members WHERE group_id=? AND guest=?', groupId, guest);
+      }
+    },
+    async touchGuestMessage(id, messageId) {
+      await run('UPDATE guests SET last_message=? WHERE id=?', messageId, id);
+    },
+    async unreadSummary() {
+      return all(
+        'SELECT guests.id, guests.name, guests.username, COUNT(messages.id) AS unread ' +
+        'FROM guests JOIN messages ON messages.guest=guests.id AND messages.direction=\'in\' ' +
+        'AND messages.id>COALESCE((SELECT last_read_id FROM read_markers ' +
+        'WHERE guest=guests.id),0) GROUP BY guests.id ORDER BY MAX(messages.id) DESC');
+    },
+    async getNotificationId() {
+      const row = await first('SELECT notification_message_id FROM state WHERE id=1');
+      return row?.notification_message_id ?? null;
+    },
+    async setNotificationId(id) {
+      await run('UPDATE state SET notification_message_id=? WHERE id=1', id);
+    },
     async resetTargets() {
       const chats = new Map();
       const bump = (id, maxId) => {
@@ -261,8 +372,9 @@ function openD1Store(db) {
       return [...chats].map(([chatId, maxId]) => ({ chatId, maxId }));
     },
     async resetAll() {
-      const tables = ['guests', 'links', 'blocked', 'allowlist',
-        'verification_challenges', 'turnstile_challenges', 'processed_updates'];
+      const tables = ['guests', 'links', 'blocked', 'allowlist', 'messages', 'groups',
+        'group_members', 'read_markers', 'verification_challenges',
+        'turnstile_challenges', 'processed_updates'];
       const counts = {};
       for (const table of tables) {
         const row = await first('SELECT COUNT(*) AS n FROM ' + table);
@@ -270,7 +382,8 @@ function openD1Store(db) {
       }
       await db.batch([
         ...tables.map(table => db.prepare('DELETE FROM ' + table)),
-        db.prepare('UPDATE state SET active_guest=NULL, verify_ttl_days=NULL WHERE id=1'),
+        db.prepare('UPDATE state SET active_guest=NULL, verify_ttl_days=NULL, ' +
+          'notification_message_id=NULL WHERE id=1'),
       ]);
       return counts;
     },
